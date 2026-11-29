@@ -240,7 +240,6 @@ public actor AnalyzerSpeechEngine: SpeechEngine {
         guard operation == nil else { throw .cancelled }
         let task = Task { try await self.run(samples) }
         operation = task
-        defer { operation = nil }
         do {
             return try await task.value
         } catch {
@@ -250,6 +249,9 @@ public actor AnalyzerSpeechEngine: SpeechEngine {
 
     /// 認識の操作の本体。await の後ごとに中止を確かめ、中止されていれば解析を作らず・始めない
     private func run(_ samples: [Int16]) async throws -> [RecognizedSpan] {
+        // operation は transcribe ではなくここで外す（どの経路で終わっても、task が完了する前に外れるので、cancel() が
+        // task.result を待ち終えた直後の次の transcribe が、前の操作が残っているとして拒否されない）
+        defer { operation = nil }
         guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
             throw EngineFailure.unavailable
         }
@@ -1216,6 +1218,7 @@ public enum TranscriptMerger {
 - 以前の版のファイルは消さない。
 - **結果ファイル（`stt/run-{r}/`）を消してよい条件**は、基本設計 §7 のとおり、「r が現在の実行番号でなく、かつ r から作った版がない、またはすべて `corrupt`・`invalid` になった」場合に限る。MVP では、この掃除を実装しない（結果ファイルは小さい。会議の削除で一緒に消える）。
 - 同じ会議の実行の開始が重なった場合（操作の連打など）は、2 つ目が、会議の状態遷移の拒否（`transcribing` に `transcriptionStarted`）で止まる（[architecture.md](architecture.md) §5）。
+- **開始の手順（再文字起こし（全体）と失敗区間の再試行の両方）は、会議ごとに直列に行う。** 同じ会議の次の開始は、前の開始の手順が最後まで終わる（成功・拒否・失敗のどれでも）まで手順 1 を始めない。手順 1 は `meeting.json` の失敗区間の再試行の実行番号を書き換える手順（再文字起こしの手順 5・再試行の手順 3）より前にあるので、後から来た開始は、前の開始が `transcribing` にした会議を手順 1 で見て何も書かずに止まる。これで、拒否される開始が勝った開始の印（失敗区間の再試行の実行番号）を消す・書き換えることがない。
 
 ---
 

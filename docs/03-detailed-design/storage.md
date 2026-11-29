@@ -639,7 +639,7 @@ public struct MeetingDocument: Equatable, Sendable, Codable {
 | --- | --- |
 | `meetings` | `waiting_reason` は文字起こしを待っている理由（[transcription.md](transcription.md) §8）。`deletion_requested_at` が DB の中の墓標（§10）。`protection_state` は §8 |
 | `audio_chunks` | `sha256` は保存時の値（ハッシュの記録と同じ値）。隔離した書きかけ（`quarantined`）の行は `sha256` が `NULL`、サンプル数が 0。`vad_permille` は VAD の割合を 1,000 倍した整数。`start_sample` が `NULL` の行は開始位置が不明で、`file_state` は `invalid` である（DB に行のない WAV を、開始サンプルを読めるハッシュの記録なしで復旧が登録した行。§9 の照合 d）。総サンプル数の計算に使わない |
-| `chunk_conflicts` | `kind` は `different_content`（同じ連番で内容の異なる Chunk）・`record_mismatch`（既存のハッシュの記録と合わない）・`record_unreadable`（既存の記録が読めない）・`record_missing`（正式名の WAV があり、記録がない）。主キーにより、同じ競合を何度記録しても 1 行である |
+| `chunk_conflicts` | `kind` は `different_content`（同じ連番で内容の異なる Chunk）・`record_mismatch`（既存のハッシュの記録と合わない。SHA-256 が同じで開始サンプルだけが違う場合を含む。§4.4）・`record_unreadable`（既存の記録が読めない）・`record_missing`（正式名の WAV があり、記録がない）。主キーにより、同じ競合を何度記録しても 1 行である |
 | `unsaved_chunks` | 書き込めずにメモリへ保持した Chunk（§7）。保存に成功したら、Chunk の登録と同じ取引で消す。`attempt_no` は actor がその記録の書き込みごとに発行する試行の連番で、範囲の更新は `INSERT … ON CONFLICT DO UPDATE … WHERE excluded.attempt_no > unsaved_chunks.attempt_no` で行う（後から完了した古い試行が、新しい範囲を戻さない。§5.1）。**登録で行を消した後も古い試行を拒否するため、書き込みは `INSERT … SELECT … WHERE NOT EXISTS (SELECT 1 FROM audio_chunks WHERE meeting_id = ?1 AND sequence_no = ?2)` の形にし、同じ取引の中で、その連番の `audio_chunks` の行（登録と同じ取引で作られ、消えない境界）があれば書かない** |
 | `route_events`・`loss_entries` | 番号（`event_no`・`entry_no`）は `meeting.json` の配列の位置。作り直しても同じ行になる |
 | `transcript_versions` | `integrity` は `valid`・`corrupt`・`invalid`（[transcription.md](transcription.md) §6）。`engine` はエンジンの識別名（本文ではない） |
@@ -835,103 +835,7 @@ errno から種類への写像（`ErrnoMapping`）:
 
 ### 4.2 SQLite のラッパー
 
-```swift
-/// SQLite の薄いラッパー（BD-STO-01）。**MeetingStore（actor）の中だけで持ち、外へ渡さない**（Sendable ではない）。
-/// SQL は StaticString でしか受け取らない。実行時の文字列から SQL を組み立てられず、値は束縛でしか渡せない
-public final class SQLiteConnection {
-    private let handle: OpaquePointer
-
-    /// 開いて、WAL・外部キー・同期 NORMAL・secure_delete を設定する。保護クラスは「最初のロック解除まで」
-    public init(path: String) throws(StorageFailure) {
-        var opened: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_EXRESCODE
-            | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
-        let code = sqlite3_open_v2(path, &opened, flags, nil)
-        guard code == SQLITE_OK, let opened else {
-            sqlite3_close_v2(opened)
-            throw Self.failure(code, .query)
-        }
-        handle = opened
-        for pragma: StaticString in [
-            "PRAGMA journal_mode = WAL", "PRAGMA foreign_keys = ON",
-            "PRAGMA synchronous = NORMAL", "PRAGMA secure_delete = ON",
-        ] {
-            _ = try query(pragma)
-        }
-    }
-
-    deinit {
-        sqlite3_close_v2(handle)
-    }
-
-    /// 結果を返さない文（INSERT・UPDATE・DELETE・DDL）。戻り値は変更した行数
-    @discardableResult
-    public func execute(
-        _ sql: StaticString, _ values: [SQLValue] = [], stage: StorageStage = .query,
-    ) throws(StorageFailure) -> Int {
-        _ = try query(sql, values, stage: stage)
-        return Int(sqlite3_changes(handle))
-    }
-
-    /// 行を返す文。列は左から順に SQLValue にする
-    public func query(
-        _ sql: StaticString, _ values: [SQLValue] = [], stage: StorageStage = .query,
-    ) throws(StorageFailure) -> [[SQLValue]] {
-        var prepared: OpaquePointer?
-        let code = sql.withUTF8Buffer { buffer in
-            buffer.withMemoryRebound(to: CChar.self) { text in
-                sqlite3_prepare_v2(handle, text.baseAddress, Int32(text.count), &prepared, nil)
-            }
-        }
-        guard code == SQLITE_OK, let statement = prepared else {
-            sqlite3_finalize(prepared)
-            throw Self.failure(code, stage)
-        }
-        defer { sqlite3_finalize(statement) }
-        try bind(values, to: statement, stage)
-        var rows: [[SQLValue]] = []
-        while true {
-            let step = sqlite3_step(statement)
-            guard step == SQLITE_ROW else {
-                guard step == SQLITE_DONE else { throw Self.failure(step, stage) }
-                return rows
-            }
-            rows.append((0 ..< sqlite3_column_count(statement)).map { Self.column(statement, $0) })
-        }
-    }
-
-    /// 1 つの取引にまとめる。body が失敗したら取り消して、その失敗をそのまま返す
-    public func transaction<Value>(_ body: () throws(StorageFailure) -> Value) throws(StorageFailure) -> Value {
-        try execute("BEGIN IMMEDIATE")
-        do {
-            let value = try body()
-            try execute("COMMIT")
-            return value
-        } catch {
-            // SQLite が自動で取り消していなければ取り消す。取り消しの結果ではなく、元の失敗を返す
-            if sqlite3_get_autocommit(handle) == 0 {
-                _ = sqlite3_exec(handle, "ROLLBACK", nil, nil, nil)
-            }
-            throw error
-        }
-    }
-```
-
-```swift
-    /// SQLite の結果コードを分類する。説明文（sqlite3_errmsg）は値を含みうるので読まない
-    static func failure(_ code: Int32, _ stage: StorageStage) -> StorageFailure {
-        let kind: StorageFailureKind = switch code & 0xFF {
-        case SQLITE_CONSTRAINT: .constraintViolation
-        case SQLITE_BUSY, SQLITE_LOCKED: .databaseBusy
-        case SQLITE_CORRUPT, SQLITE_NOTADB: .databaseCorrupt
-        case SQLITE_FULL: .diskFull
-        case SQLITE_PERM, SQLITE_AUTH, SQLITE_READONLY: .permissionDenied
-        default: .ioError
-        }
-        return StorageFailure(kind: kind, stage: stage, osCode: code)
-    }
-}
-```
+`SQLiteConnection` のコード片（接続・束縛・取引・結果コードの分類）は、分冊 [storage-sqlite.md](storage-sqlite.md) §1 にある（本書が 2,000 行の上限（[../README.md](../README.md) §3）を超えないよう移した。2026-11-29）。決めたことは次の表のとおり。
 
 | 決めたこと | 内容 |
 | --- | --- |
@@ -1013,12 +917,17 @@ public protocol ChunkStoring: Sendable {
 /// 同じ連番のハッシュの記録の状態
 public enum ExistingHashRecord: Equatable, Sendable {
     case none
-    case readable(SHA256Digest)
+    /// 記録の SHA-256 と開始サンプル（§3.2。位置は記録の値を正とする）
+    case readable(SHA256Digest, startSample: Int64)
     /// 形式の検証に通らない・読めない。書き換えない（再計算した値で作り直さない）
     case unreadable
 
     public var digest: SHA256Digest? {
-        if case let .readable(digest) = self { digest } else { nil }
+        if case let .readable(digest, _) = self { digest } else { nil }
+    }
+
+    public var startSample: Int64? {
+        if case let .readable(_, startSample) = self { startSample } else { nil }
     }
 }
 
@@ -1030,7 +939,7 @@ public enum SealDecision: Equatable, Sendable {
     case publishAsMismatch
     /// 正式名の WAV がなく、記録が読めない。記録は書き換えず、rename して invalid として登録し、競合を記録する
     case publishAsUnverifiable
-    /// 同じ内容の正式名の WAV と、読める記録がある。DB に行がなければ既存を登録し、新しい方を破棄する
+    /// 同じ内容の正式名の WAV と、読める記録がある。DB に行がなければ既存を（記録の開始サンプルで）登録し、新しい方を破棄する
     case discardDuplicate(registerExisting: Bool)
     /// 同じ内容の正式名の WAV があり、記録が読めない。記録も WAV も書き換えない。
     /// DB に行がなければ既存を invalid で登録し（あれば行を変えない）、競合を記録して新しい方を破棄する
@@ -1052,7 +961,7 @@ public enum SealDecision: Equatable, Sendable {
         guard let existingChunk else {
             switch record {
             case .none: return .publish(writeHashRecord: true)
-            case let .readable(digest): return digest == incoming ? .publish(writeHashRecord: false) : .publishAsMismatch
+            case let .readable(digest, _): return digest == incoming ? .publish(writeHashRecord: false) : .publishAsMismatch
             case .unreadable: return .publishAsUnverifiable
             }
         }
@@ -1071,13 +980,15 @@ public enum SealDecision: Equatable, Sendable {
 | 正式名の WAV | ハッシュの記録 | 判定 | 結果 |
 | --- | --- | --- | --- |
 | ない | ない | 記録を作る → 公開 → 登録（`present`） | `saved` |
-| ない | ある・一致 | 記録の作成を省く → 公開 → 登録（`present`） | `saved` |
+| ない | ある・一致 | 記録の作成を省く → 公開 → 登録（`present`。開始サンプルは記録の値） | `saved`（開始サンプルの食い違いは `saved_with_mismatch`） |
 | ない | ある・不一致 | 記録を書き換えない → 公開 → 登録（`hash_mismatch`）→ 競合 `record_mismatch` を記録 | `saved_with_mismatch` |
 | ない | ある・読めない | 記録を書き換えない → 公開 → 登録（`invalid`）→ 競合 `record_unreadable` を記録 | `saved_with_mismatch` |
 | ある（内容によらない） | ない | **`.part` から記録を作らない**（作ると、照合できない既存の WAV の連番に `.part` の記録が付く）。既存の WAV を `invalid` にする（DB に行がなければ `invalid` で登録し、あれば `invalid` に更新する）→ 新しい方を `quarantine/conflict-…` へ移す → 競合 `record_missing` を記録（基本設計 §4 の「既存のハッシュの記録」①） | `conflict_quarantined` |
-| ある・同じ内容 | ある・読める | DB に行がなければ既存を登録（状態は、既存のハッシュと記録の照合で決める: 一致なら `present`、不一致なら `hash_mismatch`）→ 新しい方を破棄 | `saved` |
+| ある・同じ内容 | ある・読める | DB に行がなければ既存を**記録の開始サンプルで**登録（状態は、既存のハッシュと記録の照合で決める: 一致なら `present`、不一致なら `hash_mismatch`）→ 新しい方を破棄 | `saved`（開始サンプルの食い違いは `saved_with_mismatch`） |
 | ある・同じ内容 | ある・読めない | **記録も既存の WAV も書き換えない**（公開しない）。DB に行がなければ既存を `invalid` で登録し、行があれば変えない（登録した時点で照合済みの行で、記録の破損は読むときの検証と Barrier の検査で検出する）→ 競合 `record_unreadable` を記録 → 新しい方を破棄（同じ内容なので、音声を失わない） | `saved_with_mismatch` |
 | ある・異なる内容 | ある（読める・読めない） | **記録を作らない・書き換えない。** 既存を残す → 新しい方を `quarantine/conflict-…` へ移す → 競合 `different_content` を記録 | `conflict_quarantined` |
+
+**開始サンプルの食い違い**（記録が読めて SHA-256 が来た Chunk と同じで、記録の `startSample` だけが来た Chunk の開始サンプルと違う）: 位置は記録の値を正とする。記録は最初の確定で作って書き換えない独立の記録で（NS-S-04）、DB を作り直すときも記録の位置で戻すので（照合の d）、来た Chunk の値で登録すると、DB と記録の位置が食い違う。そこで、記録・既存の WAV は変えず、行は記録の開始サンプルで登録し（行があれば変えない）、競合 `record_mismatch`（既存の記録の SHA-256 を添える）を記録して `saved_with_mismatch` を返す。音声は同じ内容なので失わない。記録・WAV・行の位置はそろっているので、Barrier の不成立の理由にはしない（食い違いは競合の記録とログで調べる）。SHA-256 が違う場合は、位置によらず上の表の「不一致」の扱いになる。
 
 `saved_with_mismatch` と `conflict_quarantined` でも、書き込み自体は成功している。メモリ上の PCM は解放し、未保存の件数に数えない（基本設計 §4）。`hash_mismatch`・`invalid` の行は Barrier の不成立の理由になり、確定待ちで利用者に示す（§6）。
 
@@ -1113,13 +1024,17 @@ public enum SealDecision: Equatable, Sendable {
         let decision = try SealDecision.decide(
             incoming: incoming, record: record, existingChunk: existingChunk, hasRow: hasRow(row),
         )
+        // 位置は記録の開始サンプルを正とする（§3.2。記録は書き換えない）。同じ内容の記録と位置だけが違えば、記録の位置で登録して
+        // 競合 record_mismatch を残す（下の表の「開始サンプルの食い違い」）
+        let startConflict = record.digest == incoming && record.startSample != row.startSample
+        if startConflict, let recorded = record.startSample { row.startSample = recorded }
         switch decision {
         case let .publish(writeHashRecord):
             if writeHashRecord {
                 try publishRecord(row, digest: incoming)
             }
             try publish(part, as: published)
-            return try register(row, conflict: nil, existing: nil)
+            return try register(row, conflict: startConflict ? .recordMismatch : nil, existing: startConflict ? record.digest : nil)
         case .publishAsMismatch:
             try publish(part, as: published)
             row.fileState = .hashMismatch
@@ -1145,16 +1060,20 @@ public enum SealDecision: Equatable, Sendable {
             try ChunkTable.registerOrMarkInvalid(row, at: Timestamp(clock.now()), in: connection)
             return try quarantine(part, row: row, incoming: incoming, existing: existingChunk, kind: .recordMissing)
         case let .discardDuplicate(registerExisting):
+            let now = Timestamp(clock.now())
             if registerExisting {
-                // 既存のファイルの状態は、読み直したハッシュと記録の照合で決める
+                // 既存のファイルの状態は、読み直したハッシュと記録の照合で決める。位置は記録の開始サンプル（上で row に入れた）
                 row.fileState = record.digest == nil || record.digest == incoming ? .present : .hashMismatch
-                _ = try ChunkTable.register(row, at: Timestamp(clock.now()), in: connection)
+                _ = try ChunkTable.register(row, at: now, in: connection)
             } else {
                 // 行があり登録を省く再試行でも、保存は済んでいるので同じ連番の未保存の記録を消す
                 try ChunkTable.removeUnsavedRecord(row, in: connection)
             }
+            if startConflict {
+                try ChunkTable.recordConflict(row, kind: .recordMismatch, existing: record.digest, at: now, in: connection)
+            }
             try files.remove(part)
-            return .saved
+            return startConflict ? .savedWithMismatch : .saved
         case .quarantineConflict:
             return try quarantine(part, row: row, incoming: incoming, existing: existingChunk, kind: .differentContent)
         }
@@ -1275,7 +1194,7 @@ Chunk の登録（1 取引）:
 | 2 | `.part` を媒体まで同期する | `sync` | 同上 |
 | 3 | `.part` の全体を読み直し、「最終のヘッダ + メモリ上の PCM」と照合する。合わなければ `verification_mismatch` | `read_back` | 同上 |
 | 4 | 同じ連番のハッシュの記録・正式名の WAV・DB の行を調べ、`SealDecision.decide` で扱いを決める | `read_back`・`register` | 同上 |
-| 5 | （記録を作る場合）一時ファイルに書いて同期し、置換しない rename で公開、ディレクトリを同期。記録には連番・開始サンプル・サンプル数・SHA-256 を書く（§3.2） | `write_hash_record`・`sync`・`rename`・`sync_directory` | `.part` と記録が残る。再試行では「記録あり・一致」になる |
+| 5 | （記録を作る場合）一時ファイルに書いて同期し、置換しない rename で公開、ディレクトリを同期。記録には連番・開始サンプル・サンプル数・SHA-256 を書く（§3.2）。**前の試行が rename の前に失敗して `{連番}.sha256.json.tmp` が残っていても、プロセスの中の再試行が一時ファイルの作成で失敗しないようにする:** 作る前に残った一時ファイルを消すか、残ったものと衝突しない名前の一時ファイルを使う（どちらにするかは実装で決める。どちらでも、一時ファイルは記録として扱わず、起動時の照合の b で消す） | `write_hash_record`・`sync`・`rename`・`sync_directory` | `.part` と記録が残る。再試行では「記録あり・一致」になる |
 | 6 | `.part` を正式名へ置換しない rename、ディレクトリを同期 | `rename`・`sync_directory` | rename の前なら 5 と同じ。後なら正式名の WAV と記録がある → 再試行では「WAV あり・同じ内容」になる |
 | 7 | Chunk の登録・総サンプル数の更新・未保存の記録の削除（1 取引）。起動時の書きかけの救済（§9）では未保存の記録を消さない（`retainingUnsavedRecord: true`） | `register` | 正式名の WAV と記録がある。再試行、または起動時の照合（§9）で登録される |
 
@@ -1673,7 +1592,7 @@ public protocol ProtectionCoordinating: Sendable {
 | --- | --- |
 | a | `meeting.json` を読んで検証する。読めなければ「読めない会議」として記録し、この会議の残りの手順を行わない（ファイルは変えない）。DB に行がなければ、`meeting.json` から行を作る（`tombstones/` に記録がある会議は作らない） |
 | b | `mic/` を一覧する。`{連番}.sha256.json.tmp` と、会議ディレクトリの `meeting.json.g*.tmp`（§5.1）は削除する（記録として扱わない） |
-| c | 書きかけ（`{連番}.wav.part`）を、連番の小さい順に救済する（下の「書きかけの救済」） |
+| c | 先に、会議の `quarantine/` の `part-{連番}.wav.part` を一覧し、その連番の行が DB にないものを `quarantined` として登録し、`meeting.json` の `quarantinedSequences` にない連番を足す（DB を作り直した場合と、前の復旧が隔離の rename の後・登録の前に終わった場合の両方。行がある連番は変えない）。そのうえで、書きかけ（`{連番}.wav.part`）を、連番の小さい順に救済する（下の「書きかけの救済」）。どちらも Barrier の評価（手順 6）より前に行うので、隔離した連番を欠いたまま確定しない |
 | d | 正式名のファイルがあり DB に行がないものを、検査（§6.1 の順 2〜5）のうえで登録する。**開始サンプルは、同じ連番のハッシュの記録の `startSample` を使う**（§3.2。前の Chunk のファイルから求めない）。記録がない・読めない・`startSample` を持たない場合は、開始位置を不明（`start_sample` が `NULL`）として `invalid` で登録し（`register` とは別の入口 `ChunkTable.registerWithUnknownStart`: 1 取引で、`start_sample` を `NULL`・`file_state` を `invalid` にして行を作り、`total_samples` を更新しない。`ChunkRow.startSample` は seal の経路では常に分かっているので、`register` は変えない）、その連番を「位置の分からない録音」として復旧の結果に数え（[ui.md](ui.md) §4.7）、Barrier の不成立の理由にする（位置を推定しない）。DB を作り直した場合は、WAV のない連番もハッシュの記録があれば、記録の開始サンプルとサンプル数で行を作って `missing` にする（記録は WAV と別のファイルなので、WAV が失われても失われた音声の位置を示せる） |
 | e | DB に行がありファイルがないものを `missing` にする |
 | f | 未保存の記録を突き合わせる（下の「未保存の記録」） |
@@ -1704,7 +1623,7 @@ public enum PartSalvage: Equatable, Sendable {
 | 計画 | 処理 |
 | --- | --- |
 | `salvage` | ①ファイルを `truncatedSize`（44 + サンプル数 × 2）まで切り詰める（奇数バイトの端数を捨てる）→ ②ヘッダを書き直す → ③媒体まで同期する → ④全体を読み直して SHA-256 を計算する → ⑤§4.4 の判定（`SealDecision`）で公開・登録する。**この登録では、どの判定の分岐でも未保存の記録を消さない**（`ChunkTable.register` に `retainingUnsavedRecord: true` を渡す）。記録は、救済したサンプル数をその元の範囲と比べる照合（下の「未保存の記録」の手順 2・3。照合の f）まで残し、比べて `fullySalvaged` のときにだけ消す（短い `.part` の救済で失われた末尾を、元の範囲から求めてから消すかを決める）。記録を作る場合の開始サンプルは、その連番自身の未保存の記録の開始サンプルを先に使い、なければ直前の連番の終わり（直前の連番のハッシュの記録の `startSample` + サンプル数）とする（基本設計 §8）。**連番 0 は直前の連番がないので、自身の未保存の記録がなければ 0 とする**（Chunk の位置は会議の開始からの累積サンプル数で、連番 0 は 0 から始まる。基本設計 §8 の②）。自身の記録の開始サンプルが 0 と食い違う場合は、基本設計 §8 のとおり推定した記録を作らずに隔離する。**連番 1 以降で、自身の未保存の記録がなく、直前の連番のハッシュの記録もない・読めない・`startSample` を持たない場合は、開始位置を推定しない:** 切り詰めとヘッダの書き直し（①〜④）までを行って正式名で公開し、ハッシュの記録を作らずに、照合の d と同じ入口 `ChunkTable.registerWithUnknownStart`（開始位置不明・`invalid`）で登録して、「位置の分からない録音」として復旧の結果に数える（Barrier の不成立の理由になる。音声は消さない）。メモリ上の PCM はないので、照合の相手は読み直したファイル自身である。VAD は読み直した PCM から計算し直す |
-| `quarantine` | 0 サンプル・44 バイト以下・Chunk の上限（480,000 サンプル）を超える・読めない場合。削除せず、会議の `quarantine/part-{連番}.wav.part` へ置換しない rename で移す。連番を `audio_chunks` に `quarantined` として登録し、`meeting.json` の `quarantinedSequences` にも書く。隔離した連番は Barrier の不成立の理由になる（§6.1） |
+| `quarantine` | 0 サンプル・44 バイト以下・Chunk の上限（480,000 サンプル）を超える・読めない場合。削除せず、会議の `quarantine/part-{連番}.wav.part` へ置換しない rename で移す。連番を `audio_chunks` に `quarantined` として登録し、`meeting.json` の `quarantinedSequences` にも書く。隔離した連番は Barrier の不成立の理由になる（§6.1）。rename の後・登録の前に終わっても、次の起動の照合の c が `quarantine/` のファイルから登録し直す |
 
 **未保存の記録**（FR-SAV-05）は、毎回もとの範囲から欠落を求める。
 
@@ -1833,7 +1752,7 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | 13 | 未保存の保持と上限（結合） | 書き込みを失敗させ続ける。録音が止まらず件数が増え、20 件で停止になる（失敗の分類がすべて `ENOSPC`・`EDQUOT` なら `disk_full`、権限などほかの分類や混在なら `write_failed`）。失敗をやめると古い順に保存される | TST-SAV-03 |
 | 14 | 確定の手順（結合） | 停止 → Barrier → `finalized`。不成立 → 再試行 → 通過。例外確定で `lossRecord` が保存される | TST-FIN-01〜03 |
 | 15 | 強制終了からの復旧（結合） | 録音の途中でパイプラインを捨て、復旧する。会議が `stop_requested`（理由 `terminated`）になり、書きかけが救済され、失ったサンプル数が追記していない分だけであること | TST-RCV-01 |
-| 16 | 書きかけの救済（結合） | 途中まで・奇数バイト・0 バイト・ヘッダだけの `.part`。切り詰めと隔離。末尾の Chunk を隔離した会議が `finalized` にならないこと | TST-RCV-02 |
+| 16 | 書きかけの救済（結合） | 途中まで・奇数バイト・0 バイト・ヘッダだけの `.part`。切り詰めと隔離。末尾の Chunk を隔離した会議が `finalized` にならないこと 隔離の中断: 末尾の `.part` の隔離の rename の後・行の登録の前に落とす（`quarantine/part-{連番}.wav.part` があり、行も `quarantinedSequences` もない）。次の復旧でその連番が `quarantined` として登録され、Barrier が `quarantined` で不成立になること（隔離した Chunk を欠いたまま `finalized` にならない） | TST-RCV-02 |
 | 17 | 未保存の末尾の Chunk の喪失（結合） | 基本設計 §13 の同名の行（記録から失われた連番が検出される、短い `.part` の救済、0 サンプルの会議が残る、DB を作り直しても同じ結果）。短い `.part` の救済の登録の後も未保存の記録が残り、照合で失われた末尾が元の範囲から求まること（救済の登録が記録を消さない） 範囲の不整合: 未保存の記録の元の範囲より前から始まる WAV・後ろまで続く WAV（ヘッダが正しく、ハッシュも一致する）を登録して起動する。照合で `invalid` になり、Barrier を呼んでも `present` に戻らず `invalidHeaders` で不成立になること。再起動しても同じであること 記録だけが残る会議: 音声が 0 サンプルで、Chunk の行（`missing`）かハッシュの記録だけがある会議が、照合 i で削除されず一覧に残り、Barrier が欠落で不成立になること。どちらもない 0 サンプルの会議は削除されること | FR-SAV-05、FR-FIN-01、FR-RCV-01 |
 | 18 | DB の作り直し（結合） | 壊れた DB を置いて起動する。退避され、全会議が `meeting.json` とファイルから戻る。印の作成の後・退避の後・照合の途中で落としても、次の起動で全会議の照合が行われる 隔離した書きかけ: DB を作り直す会議に、救済できない `.part`（隔離される）と `quarantine/` の `part-*.wav.part` を置き、ほかの Chunk はハッシュが一致し記録も読める状態にする。復旧の結果のハッシュの不一致・記録を読めない数が 0、隔離した書きかけの数が 1 以上になり、`database_rebuilt_damaged` の条件になる（`database_rebuilt` にならない）こと | TST-RCV-04、INV-10、TST-RCV-04、NFR-UX-04 |
 | 19 | 復旧の冪等性（結合） | 復旧を 2 回実行して、DB とファイルが変わらないこと | FR-RCV-01 |

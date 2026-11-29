@@ -940,9 +940,9 @@ public enum RecordingIssue: Equatable, Sendable {
 | `PersistedDataError`（会議の読み込み） | `unreadable_meeting` | 録音のファイルは残っている |
 | 復旧で `recording` の会議を検出 | `recovered_after_termination` | 保存済みの分は無事。直近の未保存分は失われた可能性がある |
 | 書きかけを隔離 | `part_files_quarantined` | 隔離した分は文字起こしに使えない |
-| DB を退避して作り直し、照合でハッシュの合わない Chunk・ハッシュの記録を読めない Chunk・作り直した会議で隔離した書きかけが 3 つとも 0 件 | `database_rebuilt` | 録音は無事（ファイルから作り直した） |
+| DB を退避して作り直し、照合でハッシュの合わない Chunk・ハッシュの記録を読めない Chunk・作り直した会議で隔離した書きかけが 3 つとも 0 件 | `database_rebuilt` | ファイルから作り直した。傷んだ Chunk・隔離した書きかけは見つからなかった（欠けている Chunk・ファイルは数えていないので、「録音は無事」と言わない。欠けている範囲は確定待ちの表示で示す） |
 | DB を退避して作り直し、照合でハッシュの合わない Chunk・ハッシュの記録を読めない Chunk・作り直した会議で隔離した書きかけのどれかが 1 件以上（件数は復旧の結果の 3 つの数の和。[storage.md](storage.md) §9） | `database_rebuilt_damaged` | 「録音は無事」と言わない。傷んだ Chunk・復元できなかった書きかけ（件数を示す）が見つかった。残りは無事 |
-| エンジンの可否が `available` 以外 | `engine_unavailable` | 録音は無事 |
+| エンジンの可否が `available` 以外 | `engine_unavailable` | 文字起こしを使えないことは、録音に影響しない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない） |
 | 文字起こしの延期（高温・低電力・録音中） | `transcription_deferred` | 録音は無事 |
 | `transcribe_chunk` が `failed` | `transcription_segment_failed` | 録音は無事。その区間は再試行できる |
 | `merge_transcript` が `failed` | `merge_failed` | 録音は無事。以前の版を表示している |

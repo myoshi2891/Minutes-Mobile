@@ -495,19 +495,19 @@ public struct ProblemPresentation: Equatable, Sendable {
 | `recording_start_failed` | 警告 | 録音を開始できませんでした | 録音は始まっていません。保存済みの会議に影響はありません | もう一度お試しください。繰り返す場合は、iPhone を再起動してください |
 | `recording_interrupted` | 重要 | 録音が止まっています | 中断の前までの音声は、保存済みか、保存を続けています。保存できていない分がある場合、その分はアプリが終了すると失われます。今は録音できていません | 「再開」を押すか、録音を停止してください |
 | `input_lost` | 重要 | 使えるマイクがなくなったため、録音を停止しました | 停止までの音声は、保存済みか、保存を続けています。保存できていない分がある場合、その分はアプリが終了すると失われます | マイクの接続を確かめて、新しい録音を始めてください |
-| `microphone_close_unconfirmed` | 重要 | マイクを閉じたことを確認できていません | 保存済みの録音は無事です。新しい音声は録音に入れていません | しばらく待っても消えない場合は、アプリを終了してください（終了するとマイクは閉じます） |
+| `microphone_close_unconfirmed` | 重要 | マイクを閉じたことを確認できていません | 保存済みの録音は無事です。新しい音声は録音に入れていません。保存できていない音声がある場合は、保存の失敗が解消したときに保存し直します。それまでにアプリが終了すると、その分は失われます | 保存できていない音声がある場合は、アプリを終了する前に、保存されるのを待ってください（「録音を保存できていません」の案内に従う）。しばらく待っても消えない場合は、アプリを終了してください（終了するとマイクは閉じます。保存できていない音声がある場合、その分は失われます） |
 | `audio_dropped` | 警告 | 録音の一部（約 N 秒）を記録できませんでした | 録音は続いています。記録できなかった部分は、空白として残ります | 操作は不要です。繰り返す場合は、ほかのアプリを閉じてください |
 | `storage_low` | 警告 | 空き容量が少なくなっています | 録音は続いています。あと約 N 分録音できます | 不要なデータを削除してください |
 | `storage_critical` | 重要 | 空き容量がほとんどありません | 録音は続いています。あと約 N 分で保存できなくなります | すぐに不要なデータを削除するか、録音を停止してください |
-| `chunk_unsaved` | 重要 | 録音を保存できていません | 録音は続いていますが、直近の N 件（1 件は最長 30 秒）はまだ保存できていません。アプリが終了すると、この分は失われます | 不要なデータを削除して、空き容量を作ってください。アプリを終了しないでください |
+| `chunk_unsaved` | 重要 | 録音を保存できていません | 直近の N 件（1 件は最長 30 秒）はまだ保存できていません。アプリが終了すると、この分は失われます | 不要なデータを削除して、空き容量を作ってください。アプリを終了しないでください |
 | `storage_exhausted` | 重要 | 保存できない状態が続いたため、録音を停止しました | 保存済みの録音は無事です。未保存の N 件は、アプリが終了すると失われます | 空き容量を作ってから「再試行」を押してください。すぐに空けられない場合は「未保存分を書き出す」で退避できます |
 | `finalization_blocked` | 警告 | 録音を確定できません | 録音の一部（N か所）が欠けているか、保存時と一致しないか、確かめられないか、まだ保存できていません。保存時と一致することを確かめた部分は無事です。それ以外の部分は失われている可能性があり、保存できていない分はアプリが終了すると失われます | 内容を確かめて「再試行」するか、欠けた部分を承知のうえで確定してください |
 | `unreadable_meeting` | 警告 | この会議の情報を読み込めません | 録音のファイルは、削除されずに残っています | 操作は不要です。不要であれば、この会議を削除できます |
 | `recovered_after_termination` | お知らせ | 前回、録音の途中でアプリが終了しました | 保存済みの録音は無事です。終了の直前の録音は、失われた可能性があります | 会議を開いて、内容を確かめてください |
 | `part_files_quarantined` | 警告 | 録音の一部（N 件）を復元できませんでした | 復元できなかった分は、文字起こしに使えません。ファイルは削除せずに残しています | 会議を開いて、欠けた部分を確かめてください |
-| `database_rebuilt` | お知らせ | 会議の一覧を作り直しました | 録音は無事です。録音のファイルから一覧を復元しました | 操作は不要です。文字起こしの途中だった会議は、会議を開いて「文字起こしを再開する」を押してください |
+| `database_rebuilt` | お知らせ | 会議の一覧を作り直しました | 録音のファイルから一覧を復元しました。保存時と内容が一致しない録音は見つかりませんでした。欠けている部分がある会議は、会議を開くと示されます | 操作は不要です。文字起こしの途中だった会議は、会議を開いて「文字起こしを再開する」を押してください |
 | `database_rebuilt_damaged` | 警告 | 会議の一覧を作り直しました | 作り直しで、保存時と内容が一致しない録音、確かめられない録音、復元できなかった書きかけの録音（合わせて N 件）が見つかりました。残りの録音は無事です | 会議を開いて、使えない部分を確かめてください。文字起こしの途中だった会議は、「文字起こしを再開する」を押してください |
-| `engine_unavailable` | 警告 | いま、文字起こしを使えません | 録音は無事です。録音と書き出しは使えます | 「設定」で対応状況を確かめてください |
+| `engine_unavailable` | 警告 | いま、文字起こしを使えません | 文字起こしを使えなくても、録音は変わりません。録音と書き出しは使えます | 「設定」で対応状況を確かめてください |
 | `transcription_deferred` | お知らせ | 文字起こしを一時的に見合わせています | 録音は無事です | 条件が戻ると自動で再開します。すぐに実行することもできます |
 | `transcription_segment_failed` | 警告 | 一部の区間（N か所）を文字起こしできませんでした | 録音は無事です。ほかの区間の文字起こしは表示しています | その区間の「再試行」を押してください |
 | `merge_failed` | 警告 | 文字起こしの結果をまとめられませんでした | 録音は無事です。以前の文字起こしがあれば、それを表示しています | 「再試行」を押してください |
@@ -749,7 +749,8 @@ nonisolated struct LiveActivityPresenter: RecordingStatusPresenting {
 
     func update(_ content: LockScreenContent) async {
         for activity in Activity<RecordingActivityAttributes>.activities {
-            await activity.update(makeContent(content))
+            // 表示中の値を渡し、同じ内容の更新（30 秒ごとの更新）では時間表示の起点を変えない
+            await activity.update(makeContent(content, previous: activity.content.state))
         }
     }
 
@@ -760,10 +761,18 @@ nonisolated struct LiveActivityPresenter: RecordingStatusPresenting {
     }
 
     private func makeContent(
-        _ content: LockScreenContent,
+        _ content: LockScreenContent, previous: RecordingActivityAttributes.ContentState? = nil,
     ) -> ActivityContent<RecordingActivityAttributes.ContentState> {
-        let elapsed = TimeInterval(content.elapsedSeconds)
-        let start = content.status == .recording ? clock.now().addingTimeInterval(-elapsed) : nil
+        let start: Date?
+        if let previous, previous.status == content.status, previous.elapsedSeconds == content.elapsedSeconds {
+            // 録音の内容が前と同じ（新しいスナップショットではない）。起点を合わせ直さない（壁時計から作り直すと、
+            // 経過時間が進んでいないのに起点だけが進み、OS の時間表示が戻る）
+            start = previous.timerStart
+        } else {
+            // 新しいスナップショット: 起点を「現在の壁時計の時刻 − 経過時間」に合わせ直す
+            let elapsed = TimeInterval(content.elapsedSeconds)
+            start = content.status == .recording ? clock.now().addingTimeInterval(-elapsed) : nil
+        }
         let state = RecordingActivityAttributes.ContentState(
             status: content.status, elapsedSeconds: content.elapsedSeconds, timerStart: start,
         )
@@ -782,7 +791,7 @@ nonisolated struct LiveActivityPresenter: RecordingStatusPresenting {
 | 古くなる時刻 | 開始と更新のたびに、`staleDate` を最後の更新の 90 秒後にする（`staleAfterSeconds`。初期値で、TST-DEV-12 で見直す）。中断中の静止した表示にも付ける。アプリが更新できない場合（サスペンド・終了・クラッシュ）にだけ古くなる |
 | 古くなった表示 | ウィジェットの `isStale` が真のとき、中断中以外の状態（録音中）なら、経過時間を出さず、「状態を更新できていません。アプリを開いて確認してください」の固定の文だけを出す。中断中なら、「中断中」の状態と中断した時点で止めた経過時間を残したまま、同じ文を加える（基本設計 §8、BD-UI-04） |
 | 経過時間の見せ方 | 録音中は、OS の時間表示（起点の時刻からの経過を、OS が自分で進める）を使う。中断したら、直ちに「中断中」と止まった時間の表示に更新する |
-| 起点の時刻 | 「現在の壁時計の時刻 − 経過時間」。表示のためだけに使う（録音の位置には使わない。INV-08）。壁時計が変わっても、次の更新で合わせ直される |
+| 起点の時刻 | 「現在の壁時計の時刻 − 経過時間」。表示のためだけに使う（録音の位置には使わない。INV-08）。合わせ直すのは、内容（状態と経過時間）の変わった新しいスナップショットの更新だけで、内容が前と同じ更新（30 秒ごとの更新）では表示中の起点を残す。壁時計が変わっても、次の新しいスナップショットで合わせ直される |
 | 使えない場合 | `start` が `false` を返す（Live Activity が無効・Personal Team で動かないなど）。アプリ内の表示と OS の録音インジケータで代え、設定画面にその旨を出す（§4.6。NFR-UX-03 ②） |
 | 残った表示の片付け | `start` の前と、起動時の復旧の後に `end()` を呼ぶ（前のプロセスが残した表示を消す）。`Activity` は `Sendable` ではないので保持せず、そのつど OS から一覧を取り直す |
 | 停止の操作 | Live Activity からは提供しない（アプリを開いて停止する） |
@@ -998,7 +1007,7 @@ UI テストは、差し替えた構成でアプリを起動する（[architectu
 | 文言（§4・§6）が利用者に伝わる | 初版 | オーナーの確認。実機試験で読みにくい文を直す |
 | アプリターゲット（既定の分離が MainActor）での Store と View のビルド | 一時の Package（同じ設定）でだけ確かめた | 画面の実装 |
 | ウィジェット拡張の見た目のコード | 書いていない（ビルドしていない） | 画面の実装の最後 |
-| 2026-11-27〜29 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`・`topProblems`、§6 の `severity(of:)` の `exportAudioMissing`、§8 の `LiveActivityPresenter` の `staleDate`）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
+| 2026-11-27〜29 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`・`topProblems`、§6 の `severity(of:)` の `exportAudioMissing`、§8 の `LiveActivityPresenter` の `staleDate` と起点の維持）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
 
 ---
 

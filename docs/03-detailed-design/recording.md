@@ -525,6 +525,7 @@ public final class CaptureRingBuffer: CaptureSink, @unchecked Sendable {
 
 - 読み手は、あふれの組の位置より先を読まない。位置に着いたら、音声より先に `.overrun` を返す。未処理の音声が残る間に複数回あふれても、各空白区間は音声の間の正しい位置に入る（確かめた例は §11.3）。
 - 入力を止めた後、記録列へ出していない末尾のあふれは `takeTrailingOverrun()` で読む。
+- **取り込みの時刻:** 書き手は、入力の開始（§5.3 の `beginCapture`・`restart` の②）ごとに、最初に受け付けたフレームの取り込みの時刻（tap に届いたバッファの `AVAudioTime` のホスト時刻を、単調時計の値に直したもの）を `Atomic` に 1 回だけ記録する（ロック・メモリ確保を使わない）。読み手は、その開始の後に最初のフレームを取り出すときに、この時刻をフレームとともに受け取る。空白区間を閉じる時刻（`restart` の④）はこの値を使い、取り出した時刻を使わない。
 - `@unchecked Sendable` を付けるのは、書き手と読み手の分担を型で表せないためである。**書き手の 3 つの関数に、ロック・メモリ確保・ログ・actor の呼び出しを足さない**（§10 の NS-R-02）。
 
 ### 4.2 入力の tap
@@ -949,13 +950,13 @@ public struct RecordingTransition: Equatable, Sendable {
 | `interrupted_draining`・`interrupted_waiting` | `stopRequested(理由)` | `stopping`（世代+1） | 停止の並び |
 | `interrupted_waiting` | `resumeRequested`・`resumptionRecommended` | `interrupted_resuming`（世代+1） | `restart` |
 | `interrupted_resuming` | `restartSucceeded` | `capturing` | `recordRoute(resumed)` → 保留した事象を配り直す |
-| `interrupted_resuming` | `restartFailed(段)` | `interrupted_waiting` | `abortRestart(通知の予約: 段が close_gap のときだけ)` → `report(interruptedNotResumed)` |
+| `interrupted_resuming` | `restartFailed(段)` | `interrupted_waiting` | `abortRestart(通知の予約: 段が cancel_notice・close_gap のときだけ)` → `report(interruptedNotResumed)` |
 | `rebuilding_draining` | `drainCompleted` | `rebuilding_restarting`（世代+1） | `restart` |
 | `rebuilding_draining` | `interruptionBegan` | `interrupted_draining`（世代+1） | `scheduleNotice`（再構築の始まりの予約を同じ識別子で置き換える。§7。二重に予約しない） → `stopInput` → `drainAndFlush` → `sealPartialChunk` → `post(drainCompleted)`（空白区間は再構築の理由のまま） |
 | `rebuilding_draining` | `configurationChanged`・`mediaServicesReset`・`routeChanged` | `rebuilding_draining` | なし |
 | `rebuilding_draining` | `stopRequested(理由)` | `stopping`（世代+1） | 停止の並び |
 | `rebuilding_restarting` | `restartSucceeded` | `capturing` | `recordRoute(configuration_changed または media_reset)` → 保留した事象を配り直す |
-| `rebuilding_restarting` | `restartFailed(段)` | `interrupted_waiting` | `abortRestart(通知の予約: 段が close_gap のときだけ)` → `report(rebuildFailed)`（予約は再構築の始まりで済んでいる） |
+| `rebuilding_restarting` | `restartFailed(段)` | `interrupted_waiting` | `abortRestart(通知の予約: 段が cancel_notice・close_gap のときだけ)` → `report(rebuildFailed)`（予約は再構築の始まりで済んでいる） |
 | `interrupted_resuming`・`rebuilding_restarting` | `noInputFound` | `stopping`（世代+1） | `report(inputLost)` → 停止の並び（理由 `no_input`） |
 | `interrupted_resuming`・`rebuilding_restarting` | `interruptionBegan`・`configurationChanged`・`mediaServicesReset` | 変わらない | なし（事象を保留する） |
 | `interrupted_resuming`・`rebuilding_restarting` | `stopRequested(理由)` | `stopping`（世代+1） | 停止の並び |
@@ -1034,7 +1035,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | `sealPartialChunk` | 組み立て中の音声を短い Chunk として確定する。0 サンプルなら何もしない | 保存の失敗は段階 3（メモリに保持して続ける） |
 | `openGap(理由, 時刻)` | メモリ上の空白区間の一覧に足す（位置 = 累積サンプル数、開始 = 時刻）。続けて DB と `meeting.json` に保存する | 保存の失敗は記録して続ける。メモリ上の一覧を正とし、次の Chunk の確定のたびに保存を再試行する |
 | `closeGapUnresumed` | 開いている空白区間があれば閉じる（§6 の「再開しなかった」の行） | 保存の失敗は記録して続ける（メモリ上の一覧が正）。停止の後は Chunk の確定が来ないことがあるので、保存できていない閉じた空白区間は、停止の保存（[storage.md](storage.md) §5 の「停止の保存の失敗」）と同じ契機（前面への復帰・確定の再試行の操作）で再試行し、`recording_gaps` の行を閉じた状態で保存できるまで確定（Barrier の評価）へ進めない |
-| `restart(世代)` | ①セッションを設定して有効化する → ②入力を作り直して開始する（サンプルは保持する） → ③中断通知を取り消す → ④空白区間を閉じる → ⑤保持したサンプルを Chunk の組み立てへ渡す。成功したら `restartSucceeded(世代)`。**④の長さは、②の後に最初に取り出したサンプルの時刻（単調時計。③の間に届いたものを含む）− 事象を受け取った時刻とする（④を行った時刻は使わない）。** 最初のサンプルより後の時間は、⑤で渡すサンプルが時間軸に数えるので、空白区間に二重に数えない。④の時点で最初のサンプルがまだなければ、最初のサンプルを取り出すまで待ち（上限は `resumeStepTimeoutMs`。超えたら `restartFailed(世代, close_gap)`）、その時刻で閉じる。**途中の停止（基本設計 §5.1 の「割り込みの終了」「利用者の停止」の行）:** 停止の要求は `restart` の実行中にも受け付けて世代を進め（§5.2）、停止の並びは `restart` の後ろに並ぶ。`restart` は ②・③・④・⑤ の前（段の境目）と、呼び出しが戻った時点に世代を確かめ、進んでいれば残りの段を行わず、`restartSucceeded` を届けずに戻る（①・②の呼び出しの待機は `resumeStepTimeoutMs`、再構築の作り直しと入力の開始は `rebuildRestartTimeoutMs` までで、上限を超えたら §5.4 の入力の閉鎖の手続きを行って戻る。その世代のサンプルは捨てる）。②で入力を開く前に止めた場合は、保持したサンプルはなく、空白区間は開いたまま残り、後ろの `closeGapUnresumed` が停止時刻で閉じる。②で入力を開いた後に止めた場合は、`restart` の中で入力を止める → 受け付けたサンプルを取り出し終える → 空白区間を閉じる（再開後のサンプルが 1 つ以上あれば最初のサンプルで閉じ、長さは事象時刻から再開まで。なければ停止時刻で閉じる）→ 保持したサンプルと取り出したサンプルを Chunk の組み立てへ渡す、を行ってから戻る（停止の要求までに受け付けたサンプルは捨てない。Recording-First）。後ろの停止の並びの `discardHeldSamples` は捨てるものがなく、`closeGapUnresumed` は閉じる空白区間がなく、**`sealPartialChunk` は `restart` が渡したサンプルを含めて末尾の Chunk として確定する**。停止による世代の前進では §5.4 の閉鎖の印を立てない（印を立てるのは入力の閉鎖の手続きだけ。立てると、渡すと決めたサンプルが消費側で捨てられる） | 最初に失敗した段で止め、`restartFailed(世代, 段)` を届ける。②で使える入力がなければ `noInputFound(世代)`。世代が進んだ後の失敗は届けない（世代で捨てられる） |
+| `restart(世代)` | ①セッションを設定して有効化する → ②入力を作り直して開始する（サンプルは保持する） → ③中断通知を取り消す → ④空白区間を閉じる → ⑤保持したサンプルを Chunk の組み立てへ渡す。成功したら `restartSucceeded(世代)`。**④の長さは、②の後の最初のサンプルを取り込んだ時刻（§4.1 の「取り込みの時刻」。単調時計。③の間に届いたものを含む）− 事象を受け取った時刻とする（取り出した時刻も、④を行った時刻も使わない。取り出しは合図の周期と③の待ちの分だけ遅れ、その間の音声は⑤で渡すサンプルに入っているので、遅れた時刻で閉じると同じ時間を空白区間と音声の両方に数える）。** 取り込みの時刻は、保持したサンプルの先頭とともに⑤の Chunk の組み立てまで持ち、後のサンプルの時刻は「先頭の時刻 + サンプル番号 ÷ sample rate」で決まる（サンプルごとには持たない）。最初のサンプルより後の時間は、⑤で渡すサンプルが時間軸に数えるので、空白区間に二重に数えない。④の時点で最初のサンプルがまだなければ、最初のサンプルを取り出すまで待ち（上限は `resumeStepTimeoutMs`。超えたら `restartFailed(世代, close_gap)`）、その取り込みの時刻で閉じる。**途中の停止（基本設計 §5.1 の「割り込みの終了」「利用者の停止」の行）:** 停止の要求は `restart` の実行中にも受け付けて世代を進め（§5.2）、停止の並びは `restart` の後ろに並ぶ。`restart` は ②・③・④・⑤ の前（段の境目）と、呼び出しが戻った時点に世代を確かめ、進んでいれば残りの段を行わず、`restartSucceeded` を届けずに戻る（①・②の呼び出しの待機は `resumeStepTimeoutMs`、再構築の作り直しと入力の開始は `rebuildRestartTimeoutMs` までで、上限を超えたら §5.4 の入力の閉鎖の手続きを行って戻る。その世代のサンプルは捨てる）。②で入力を開く前に止めた場合は、保持したサンプルはなく、空白区間は開いたまま残り、後ろの `closeGapUnresumed` が停止時刻で閉じる。②で入力を開いた後に止めた場合は、`restart` の中で入力を止める → 受け付けたサンプルを取り出し終える → 空白区間を閉じる（再開後のサンプルが 1 つ以上あれば最初のサンプルで閉じ、長さは事象時刻から最初のサンプルの取り込みの時刻まで。なければ停止時刻で閉じる）→ 保持したサンプルと取り出したサンプルを Chunk の組み立てへ渡す、を行ってから戻る（停止の要求までに受け付けたサンプルは捨てない。Recording-First）。後ろの停止の並びの `discardHeldSamples` は捨てるものがなく、`closeGapUnresumed` は閉じる空白区間がなく、**`sealPartialChunk` は `restart` が渡したサンプルを含めて末尾の Chunk として確定する**。停止による世代の前進では §5.4 の閉鎖の印を立てない（印を立てるのは入力の閉鎖の手続きだけ。立てると、渡すと決めたサンプルが消費側で捨てられる） | 最初に失敗した段で止め、`restartFailed(世代, 段)` を届ける。②で使える入力がなければ `noInputFound(世代)`。世代が進んだ後の失敗は届けない（世代で捨てられる） |
 | `abortRestart(通知の予約)` | 入力を止める → 保持したサンプルを捨てる → セッションを無効化する → 指定があれば中断通知を予約する | 失敗しない |
 | `discardHeldSamples` | 保持したサンプルを捨てる（空白区間が開いたままなので、Chunk に入れない） | — |
 | `scheduleNotice` | 中断通知を予約する（§7） | `report(noticeSchedulingFailed)`（録音には影響しない） |
@@ -1042,7 +1043,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | `report(問題)`・`reportStartFailure(分類)` | 画面へ問題を渡し、ログと計測値に記録する（[architecture.md](architecture.md) §8.2） | — |
 
 - **保持するサンプルの上限は 10 秒分（160,000 サンプル）とする。** 超えた場合は、段 `close_gap` の失敗として扱う。
-- `restart` の④が失敗した場合、③で通知を取り消し済みなので、`abortRestart` が同じ内容で予約し直す。①〜③で失敗した場合は予約が残っているので、予約し直さない（基本設計 §5.1）。再構築も同じである: `configurationChanged`・`mediaServicesReset` の遷移が `stopInput` の前に `scheduleNotice` で予約し、作り直しに成功すれば `restart` の③が取り消す。作り直しに失敗した場合の予約し直しは、割り込みの再開と同じく段が `close_gap` のときだけである（入力を止めている間にアプリが止められても、中断通知が届く）。
+- `restart` の④が失敗した場合、③で通知を取り消し済みなので、`abortRestart` が同じ内容で予約し直す。**③で失敗した場合（`cancel()` が `false`。取り消しを確かめられない）も予約し直す:** 取り消しが途中まで進んで予約が消えていることがあり、予約し直さないと中断したままの会議に通知が残らない。予約は同じ識別子（§7）なので、元の予約が残っていれば置き換わり、通知は 1 つのままである。①・②で失敗した場合は予約が残っているので、予約し直さない（基本設計 §5.1）。再構築も同じである: `configurationChanged`・`mediaServicesReset` の遷移が `stopInput` の前に `scheduleNotice` で予約し、作り直しに成功すれば `restart` の③が取り消す。作り直しに失敗した場合の予約し直しは、割り込みの再開と同じく段が `cancel_notice`・`close_gap` のときだけである（入力を止めている間にアプリが止められても、中断通知が届く）。
 - 予約は同じ識別子（§7。`recording-interruption`）で置き換えるので、再構築の途中の割り込み（`rebuilding_draining` の `interruptionBegan`）で予約し直しても、通知は 1 つのままである。
 - 再開（`restart`）は、利用者が開始した同じ会議に限る。新しい会議を作る経路を持たない。
 
@@ -1351,6 +1352,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | category `record`・mode `default` が会議の録音に最適 | 基本設計 §11 のまま | 実機で比較して記録する |
 | `activate()`・`deactivate(options:)`（iOS 27 の非同期の API）の所要時間 | 確かめていない | 計測値（開始までの時間）で見る |
 | 2026-11-27〜29 に変えたコード片（§2 の `RecordingTuning`・`ConsentConfirmation` の注記、§3 の `AudioInput`、§4.2 の `EngineAudioInput`、§4.5 の `WAVHeader.validate`、§5.1 の `RecordingEvent.resumptionRecommended`・`RecordingSession.earlyResumption`、§5.2 の `capturing`）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 録音の実装の最初に確かめる |
+| tap に届くバッファのホスト時刻を、空白区間の長さに使う単調時計の値に直せる（§4.1 の取り込みの時刻） | 確かめていない。ホスト時刻はスリープ中に進まない時計なので、直し方（取り込みの直後に両方の時計を読んで差を足すなど）を実装で決める | 録音の実装（Mac）と TST-DEV-02（数分の中断の空白区間の長さ） |
 | §5.4 の待機の時間の上限（5 秒・3 秒・2 秒）が妥当 | 設計値 | TST-DEV-01・02 の結果で見直す |
 | 戻っていない入力の開始の呼び出しの外から、入力を止めて閉じたことを確かめられる（§5.4 の②・③） | OS の実装による。確かめていない | 録音の実装（Mac）と TST-DEV-02 |
 

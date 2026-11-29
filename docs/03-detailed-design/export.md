@@ -536,6 +536,30 @@ public struct ExportManifest: Equatable, Sendable, Codable {
         /// verified なら sha256 と同じ値、hashMismatch なら異なる。unverified なら sha256 は null
         public var exportedSHA256: SHA256Digest
         public var verification: Verification
+
+        private enum CodingKeys: String, CodingKey {
+            case sequenceNo, startSample, sampleCount, sha256, exportedSHA256, verification
+        }
+
+        /// 合成された Codable は nil の欄を省く（encodeIfPresent）。startSample・sha256 は欄を必ず書き、nil は明示の null にする
+        /// （受け取った側が「欄がない」と「位置の分からない録音・読めない記録」を取り違えない）
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(sequenceNo, forKey: .sequenceNo)
+            if let startSample {
+                try container.encode(startSample, forKey: .startSample)
+            } else {
+                try container.encodeNil(forKey: .startSample)
+            }
+            try container.encode(sampleCount, forKey: .sampleCount)
+            if let sha256 {
+                try container.encode(sha256, forKey: .sha256)
+            } else {
+                try container.encodeNil(forKey: .sha256)
+            }
+            try container.encode(exportedSHA256, forKey: .exportedSHA256)
+            try container.encode(verification, forKey: .verification)
+        }
     }
 
     /// 含めていない理由
@@ -588,6 +612,7 @@ public struct ExportManifest: Equatable, Sendable, Codable {
 | `routes` | 入力経路の履歴（種別・sample rate・チャンネル数・理由）。機器の名前は、アプリが記録していないので入らない |
 
 - 欄の順序を固定して符号化する（`PersistedJSON.encode`）。同じ内容から、同じバイト列になる。
+- `chunks` の `startSample`・`sha256` は、値がなくても欄を省かず、`null` を書く。合成された `Codable` は `nil` の欄を省くので、`ExportManifest.Chunk` は `encode(to:)` を自分で書き、この 2 つの欄を `encodeNil(forKey:)` で書く（`PersistedJSON.encode` の実装によらない。§10.1 の 22 で、目録の JSON に 2 つの欄が `null` として現れることを確かめる）。
 - 受け取った側は、`chunks` の SHA-256 と、展開した WAV のハッシュを比べて、改変の有無を確かめられる。`verification` が `hash_mismatch` の Chunk は、保存時と内容が違うことを示す。
 - 目録には会議のメタデータ（D3）が入る。書き出しは利用者の意思なので含める（基本設計 §10）。文字起こしの本文（D2）は入れない。
 
@@ -802,20 +827,22 @@ public enum WAVImage {
 
 ```swift
 public enum MarkdownEscaper {
-    private static let special: Set<Character> = [
+    /// 文字（Character）ではなく Unicode のスカラーで比べる（「*」に結合文字が続くと 1 つの Character になり、Set<Character> では
+    /// 見つからず、エスケープされない）
+    private static let special: Set<Unicode.Scalar> = [
         "\\", "`", "*", "_", "{", "}", "[", "]", "(", ")", "#", "+", "-", ".", "!", "|", "<", ">", "~", "&",
     ]
 
     /// マークアップとして解釈されうる文字の前に、バックスラッシュを置く（FR-EXP-02）
     public static func escape(_ text: String) -> String {
-        var result = ""
-        for character in text {
-            if special.contains(character) {
+        var result = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if special.contains(scalar) {
                 result.append("\\")
             }
-            result.append(character)
+            result.append(scalar)
         }
-        return result
+        return String(result)
     }
 }
 
@@ -897,7 +924,7 @@ public enum TranscriptLine {
 | 2 | ZIP の上限 | 4 GiB 以上・65,535 件以上を拒否すること | FR-EXP-01 |
 | 3 | ファイル名 | `../`・`/`・制御文字・Windows で使えない記号・先頭のドット・予約名・非常に長いタイトル・絵文字・空文字 | TST-SEC-06 |
 | 4 | 連結の計画 | 欠番の無音、一部だけ救済した Chunk の残りの無音、末尾の未保存、空の会議。長さの分からない欠落と範囲の重なりの拒否 | FR-EXP-01 |
-| 5 | 文字起こしの行 | 行頭の時刻の書式、Markdown のエスケープ（`&amp;`・`&#38;` のような実体参照に似た文字列が `\&amp;` になり、表示で文字どおりに残ること）。空白区間・失敗区間・例外確定を含む版から、期待どおりの行ができること | FR-EXP-02 |
+| 5 | 文字起こしの行 | 行頭の時刻の書式、Markdown のエスケープ（`&amp;`・`&#38;` のような実体参照に似た文字列が `\&amp;` になり、表示で文字どおりに残ること。結合文字の続く記号（「*」+ U+0308 など）も、記号の前にバックスラッシュが入ること）。空白区間・失敗区間・例外確定を含む版から、期待どおりの行ができること | FR-EXP-02 |
 | 6 | WAV のバイト列 | メモリ上の PCM から作った WAV が、ヘッダの検証に通ること | FR-EXP-04 |
 | 7 | CRC-32 | 既知の値（`123456789` → `CBF43926`） | FR-EXP-01 |
 | 8 | アーカイブの書き込み（結合） | 同じ入力から同じバイト列になること。OS の標準機能で展開でき、各ファイルの内容が元と一致すること | FR-EXP-01 |
@@ -912,7 +939,7 @@ public enum TranscriptLine {
 | 17 | 緊急書き出し（結合） | 書き込みを失敗させてメモリに保持させ、書き出した WAV が再生できること。保持が解放されないこと。次の 3 つのそれぞれで `insufficientSpace`・`storage` を返さずにメモリ上のデータの経路になり、一時ファイルが残らないこと: ①一時のディレクトリの作成の失敗、②一時ファイルの書き込みの失敗、③一時ファイルの同期の失敗（どれも `FaultInjectingFileSystem`）。あわせて、空き容量が予備（200 MB）より少ない（`FixedFreeSpace` で 199 MB）だけで書き込みは成功する場合は、事前の確認をせずに一時ファイルの経路で渡し、`insufficientSpace` を返さないこと | TST-SAV-04 |
 | 20 | 連結した録音の注記 | `ICMT` の本文の長さが偶数・奇数のそれぞれで、§2 の表のバイト配置（詰め物の有無）になること。RIFF の大きさがファイル全体 − 8 と一致し、`data` が 44 バイト目から始まること。上限の判定が注記の長さ（詰め物を含む）で変わること。ASCII 以外の本文を拒否すること | FR-EXP-01、SEC-INT-01 |
 | 21 | スナップショット（結合） | §3.4 の試験の行 | FR-EXP-01 |
-| 22 | 位置の分からない録音（結合） | ヘッダの検証に通る開始位置が不明な Chunk（ハッシュの記録あり・なしの 2 通り）が、録音一式に `mic/{連番}.wav` として入り、目録の `chunks` に開始サンプル `null`（記録なしでは SHA-256 も `null`・`unverified`）で載り、`omissions` に入らないこと。開始位置が分かっている Chunk の開始サンプルが数値のままであること。連結した録音には入らないこと。ヘッダの検証に通らないものは `omissions` に入ること | FR-EXP-01 |
+| 22 | 位置の分からない録音（結合） | ヘッダの検証に通る開始位置が不明な Chunk（ハッシュの記録あり・なしの 2 通り）が、録音一式に `mic/{連番}.wav` として入り、目録の `chunks` に開始サンプル `null`（記録なしでは SHA-256 も `null`・`unverified`）で載り（目録の JSON に `startSample`・`sha256` の欄が省かれずに `null` として現れる）、`omissions` に入らないこと。開始位置が分かっている Chunk の開始サンプルが数値のままであること。連結した録音には入らないこと。ヘッダの検証に通らないものは `omissions` に入ること | FR-EXP-01 |
 | 23 | 文字起こしの書き出しと Chunk の傷み（結合） | ハッシュが合わない Chunk がある会議で、文字起こしの書き出しが Chunk を読まず、`export_integrity_warning` も続けるかの確認も出さずに完了すること。版のファイルを変えると拒否されること | FR-EXP-02、SEC-INT-03 |
 | 18 | 古い応答（単体） | 前の書き出し ID の進み具合・完了が、`ExportStore` に捨てられること | TST-GEN-05 |
 | 19 | UI テスト: 警告 | 警告を了承しないと、共有シートが出ないこと | FR-EXP-03 |
@@ -1011,7 +1038,7 @@ public enum TranscriptLine {
 | 120 分の録音一式を作るのにかかる時間 | 測っていない | 書き出しの実装（進み具合を表示する） |
 | Markdown のエスケープの対象の文字が、十分である | 一般的な記法の文字を対象にした。表示するアプリの方言による | 書き出した Markdown を、代表的なアプリで開いて確かめる |
 | 連結した録音の上限（4 GiB 未満。約 37 時間分） | 実用上は届かない | — |
-| 2026-11-27〜29 に変えた・足したコード片（§2 の `WAVAnnotation`、§3.4 の `ExportSnapshot`・`ExportSource`、§4.2 の `ExportManifest.Chunk` の `startSample`・`sha256` の省略可能化と `Verification.unverified`）がビルドできる | ビルドしていない（§10.3 の確認は、それより前の版のもの） | 書き出しの実装の最初にビルドとテストで確かめ、本書を直す |
+| 2026-11-27〜29 に変えた・足したコード片（§2 の `WAVAnnotation`、§3.4 の `ExportSnapshot`・`ExportSource`、§4.2 の `ExportManifest.Chunk` の `startSample`・`sha256` の省略可能化と `encode(to:)`・`Verification.unverified`、§8 の `MarkdownEscaper` のスカラーでの比較）がビルドできる | ビルドしていない（§10.3 の確認は、それより前の版のもの） | 書き出しの実装の最初にビルドとテストで確かめ、本書を直す |
 
 ---
 
