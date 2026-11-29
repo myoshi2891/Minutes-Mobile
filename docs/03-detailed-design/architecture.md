@@ -946,9 +946,9 @@ public enum RecordingIssue: Equatable, Sendable {
 | エンジンの可否が `available` 以外 | `engine_unavailable` | 文字起こしを使えないことは、録音に影響しない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない） |
 | 文字起こしの延期（高温・低電力・録音中） | `transcription_deferred` | 録音は無事 |
 | `transcribe_chunk` が `failed` | `transcription_segment_failed` | 文字起こしの失敗は、録音を変えない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない）。その区間は再試行できる |
-| `merge_transcript` が `failed` | `merge_failed` | 録音は無事。以前の版を表示している |
-| 版のファイルの照合の失敗・`ExportFailure.transcriptVersionRejected` | `transcript_version_rejected` | 録音は無事。再文字起こしで作り直せる |
-| `ExportFailure.insufficientSpace` | `export_insufficient_space` | 録音は無事 |
+| `merge_transcript` が `failed` | `merge_failed` | 文字起こしの結果をまとめる失敗は、録音を変えない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない）。以前の版を表示している |
+| 版のファイルの照合の失敗・`ExportFailure.transcriptVersionRejected` | `transcript_version_rejected` | 版のファイルが使えないことは、録音を変えない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない）。再文字起こしで作り直せる |
+| `ExportFailure.insufficientSpace` | `export_insufficient_space` | 書き出しを始めていないので、アプリの中の録音は変わっていない（欠落のある会議でも起きるので、「録音は無事」と言わない） |
 | 書き出し前のハッシュ不一致 | `export_integrity_warning` | 録音の一部が保存時と異なる |
 | `ExportFailure` の録音中・削除中・上限超過・範囲の不整合 | `export_unavailable` | 録音は無事 |
 | `ExportFailure.unknownLengthLoss` | `export_audio_missing` | 「録音は無事」と言わない。長さの分からない欠落があり、その部分の音声は失われている。録音一式なら書き出せる |

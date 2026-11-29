@@ -187,7 +187,7 @@ public protocol SpeechEngine: Sendable {
 | 失敗 | `EngineFailure`（7 種）。OS のエラーの説明文は持たない。ジョブの失敗の分類への写像は `failureClass`（§5.2） |
 | 中止 | `cancel()` は、認識の操作全体が終わってから戻る（準備の `await` の途中でも、解析の作成・開始の前でも、解析の実行中でも）。戻った時点で、解析は止まっていて、これから始まることもない。**戻ったことが停止の確認である**（§5.2 の「止まっていない実行」）。録音の開始は、これを待たない（§8.3） |
 | エンジンの情報（`EngineInfo`） | エンジンの種類・ロケール・OS の版・OS のビルド番号の 4 つ。文字列の 3 つは、英数字と `.`・`_`・`-` だけ・32 文字までに限る（永続データから読んだ値をそのまま画面に出すため） |
-| 差し替え（`ScriptedSpeechEngine`） | 入力の長さ・呼ばれた回数に応じて、決めた結果・失敗・遅延を返す。`cancel()` が呼ばれたことを記録する |
+| 差し替え（`ScriptedSpeechEngine`） | 入力の長さ・呼ばれた回数に応じて、決めた結果・失敗・遅延を返す。`cancel()` が呼ばれたことと、渡された入力（長さとサンプル列）を記録する |
 
 ### 3.2 可否の判定と言語アセット
 
@@ -981,6 +981,7 @@ public enum TranscriptMerger {
                 excludedBy.merge(found) { first, _ in first }
             }
         }
+        excludedBy = resolvingDuplicateChains(excludedBy)
         // 境界の記録は、結果ファイルの有無によらず、一覧のすべての連番（0 を含む）に 1 件ずつ作る
         let transcribed = Dictionary(ordered.map { ($0.sequenceNo, $0) }) { first, _ in first }
         for input in Set(inventory.map(\.sequenceNo)).sorted() {
@@ -1004,6 +1005,26 @@ public enum TranscriptMerger {
             .sorted { ($0.startSample, $0.id) < ($1.startSample, $1.id) }
         let excluded = excludedBy.values.sorted { $0.segment.id < $1.segment.id }
         return MergeResult(segments: adopted, excluded: excluded, boundaries: boundaries)
+    }
+
+    /// duplicateOf が、後の境界で除外されたセグメントを指していれば、残したセグメントまで辿り直す。
+    /// 前の境界で残した後ろの Chunk の側が、次の境界で前の側として除外されうる。前の側で残したセグメントは、後の境界で
+    /// 除外されない（前の Chunk の側は、すでに比べ終えた境界にしか現れない）ので、辿りは後ろの連番の側へだけ進んで終わる。
+    /// 念のため、同じ ID を 2 度辿らない。判定の記録（rule・重なり・類似）は、直接比べた組の値のまま残す
+    static func resolvingDuplicateChains(
+        _ excluded: [SegmentID: TranscriptVersionDocument.Excluded],
+    ) -> [SegmentID: TranscriptVersionDocument.Excluded] {
+        excluded.mapValues { entry in
+            var target = entry.duplicateOf
+            var visited: Set<SegmentID> = [entry.segment.id]
+            while let next = excluded[target], visited.insert(target).inserted {
+                target = next.duplicateOf
+            }
+            return TranscriptVersionDocument.Excluded(
+                segment: entry.segment, duplicateOf: target, rule: entry.rule,
+                timeOverlapPermille: entry.timeOverlapPermille, similarityPermille: entry.similarityPermille,
+            )
+        }
     }
 
     /// 境界の前後 boundaryWindowSamples に入るセグメントの組だけを比べる（総当たりにしない）
@@ -1589,7 +1610,7 @@ actor ContinuedProcessingExecution: BackgroundExecution {
 | 5 | 再実行の間隔と上限時間 | 2・5・10・30・60 秒と ±20%。入力の 10 倍。空でない短い入力（1 サンプル・1 秒）が下限の 30 秒になり、0 にならないこと。330 秒の入力の値が変わらないこと。空の入力が 0 | NFR-REL-03 |
 | 6 | 次のジョブの選び方 | 連番の小さい `pending` から。全 Chunk が終わったら統合。`transcribe_chunk` が 0 件の実行（利用できる Chunk がない）も統合を選ぶ（`finished` にしない）。実行中があれば待つ | FR-STT-02 |
 | 7 | 開始条件 | §8.1 の表の全行と、上書き。自動開始が無効で始まっていない会議が、`finalized`・`conditionsChanged` のどちらでも `auto_start_disabled` になり、`userRequested` と、始まっている会議の `conditionsChanged` では止まらないこと。停止を確かめていない実行があると、上書きでも `engine_not_stopped` になること | TST-STT-05・06、FR-STT-12 |
-| 8 | 統合（重複の除外） | 境界で 2 回出た発話が 1 回になること。判定の記録。渡す順序を変えても同じ結果 | TST-STT-04 |
+| 8 | 統合（重複の除外） | 境界で 2 回出た発話が 1 回になること。判定の記録。渡す順序を変えても同じ結果。連続する 3 つの Chunk で、境界 1 で残した後ろの側のセグメントが境界 2 で除外される場合に、境界 1 で除外したセグメントの `duplicateOf` が境界 2 で残したセグメントを指すこと（すべての `excluded` の `duplicateOf` が、採用したセグメントのどれかを指す） | TST-STT-04 |
 | 9 | 統合の境界値 | 重なり 0.5、類似 0.8、包含の比 0.3 と 0.95、空文字列、正規化。類似の判定で、前の側だけ・後ろの側だけ・両方の信頼度が `nil` のどれでも前の側を残すこと（前の側が `nil` で後ろの側が 0.9 でも前を残す） | FR-STT-03 |
 | 10 | 結果ファイル・失敗の記録・版のファイルの検証 | 番号の不一致・範囲の外・制御文字・形式の版の違いが拒否されること。読めない失敗の記録が `failed` の側で扱われること（基本設計 §4.3 の 2 つの例外を含む） | SEC-INP-03 |
 | 11 | 実行世代の照合（DB） | 古い世代の完了の通知が、試行回数が同じでも捨てられ、行が変わらないこと。2 重の実行開始が 1 つだけ成功すること。成功の完了が §8.3 の 3 の照合を通った後、`MeetingStore` に届く前に、その世代を中止済みの集合に入れると、結果ファイルが書かれず、`succeeded` にならず、分類 `SYSTEM_EXPIRED` の `pending` に戻って試行回数が戻ること（§5.3） | TST-GEN-05 |
@@ -1613,7 +1634,7 @@ actor ContinuedProcessingExecution: BackgroundExecution {
 
 | 部品（`MinutesTestSupport`） | 内容 |
 | --- | --- |
-| `ScriptedSpeechEngine` | 決めた結果・失敗・遅延を返す。可否を切り替えられる。`cancel()` の呼び出しと、渡された入力の長さを記録する |
+| `ScriptedSpeechEngine` | 決めた結果・失敗・遅延を返す。可否を切り替えられる。`cancel()` の呼び出しと、渡された入力の長さとサンプル列を記録する |
 | `FakeBackgroundExecution` | `begin` の戻り値を指定でき、打ち切りを流せる。進捗の値を記録する |
 | `ManualScheduler`・`FixedRandomSource`・`SequentialIDGenerator` | 待ち時間・ゆらぎ・実行世代を決定的にする（[architecture.md](architecture.md) §6.3） |
 | `FakeDeviceConditions`・`InMemorySettings` | 温度・低電力・自動開始を切り替える |
@@ -1676,7 +1697,7 @@ actor ContinuedProcessingExecution: BackgroundExecution {
 | FR-STT-12・13、NFR-PWR-02、TST-STT-06 | 開始条件 / TST-STT-06 高温・低電力では延期し…。文字起こしの手順 / TST-STT-06 録音の開始で処理中の Chunk が pending に戻る | MinutesDomainTests・MinutesApplicationTests | 未実装 |
 | FR-STT-05、FR-FIN-03、TST-STT-09 | 再文字起こし / TST-STT-09 新しい版ができ、以前の版が残る | MinutesApplicationTests | 未実装 |
 | FR-TRV-02 | 失敗区間 / FR-TRV-02 失敗した Chunk が版のファイルに失敗区間として残り、再試行できる | MinutesApplicationTests | 未実装 |
-| FR-TRV-03 | 版のファイル / FR-TRV-03 空白区間と利用できなかった Chunk が版に写され、検証に通らない Chunk がエンジンに渡されない | MinutesApplicationTests | 未実装 |
+| FR-TRV-03 | 版のファイル / FR-TRV-03 空白区間と利用できなかった Chunk が版に写され、検証に通らない Chunk の音声（見分けられる合成音声）がエンジンに渡されない | MinutesApplicationTests | 未実装 |
 | FR-RCV-04、NFR-REL-03、INV-04、TST-RCV-03 | ジョブの状態遷移 / TST-RCV-03 起動時の回収は…。復旧 / TST-RCV-03 processing のジョブが回収されて再実行される | MinutesDomainTests・MinutesStorageTests | 未実装 |
 | NFR-REL-03 | ジョブの状態遷移 / NFR-REL-03 再実行の間隔は… | MinutesDomainTests | 未実装 |
 | TST-GEN-05 | ジョブの表 / TST-GEN-05 古い実行世代の完了の通知は… | MinutesStorageTests | 未実装 |
@@ -1731,7 +1752,7 @@ actor ContinuedProcessingExecution: BackgroundExecution {
 | バックグラウンド・ロック中に音声認識が動く | エンジンが必要とする資源による | TST-DEV-10・11 |
 | 起動ハンドラが、登録のときに渡したキューの上で呼ばれる | SDK のヘッダの説明による | TST-DEV-11（`assumeIsolated` が停止しないこと） |
 | 日本語の精度・速度 | 端末・話者・音質による。保証しない | 実時間比と信頼度を記録する |
-| 2026-11-27〜29 に変えた・足したコード片（§2 の `TranscriptionTuning`、§3.3 の `transcribe`・`run`・`cancel`、§4.2 の `OverlapSkipReason.discontinuous`・`PreviousChunk`・`decide`、§6.1 の `BoundaryInput`・`merge`、§8.1 の `StartConditions`・`evaluate`、§9 の `BackgroundSubmissionID`・`BackgroundStart`・`BackgroundExecution`・`ContinuedProcessingExecution`）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 文字起こしの実装の最初にビルドとテストで確かめ、本書を直す |
+| 2026-11-27〜30 に変えた・足したコード片（§2 の `TranscriptionTuning`、§3.3 の `transcribe`・`run`・`cancel`、§4.2 の `OverlapSkipReason.discontinuous`・`PreviousChunk`・`decide`、§6.1 の `BoundaryInput`・`merge`・`resolvingDuplicateChains`（11-30）、§8.1 の `StartConditions`・`evaluate`、§9 の `BackgroundSubmissionID`・`BackgroundStart`・`BackgroundExecution`・`ContinuedProcessingExecution`）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 文字起こしの実装の最初にビルドとテストで確かめ、本書を直す |
 | 実エンジンで、中止から `cancel()` が戻るまでの時間。上限 5 秒が足りる | 測っていない（言語アセットを取得していないので、認識を実行していない） | 文字起こしの実装の最初（Mac・実機の TST-STT-07）。測った値をここに記録し、上限を見直す |
 | 統合の規則が Minutes P2 §11 と一致する | 参照元のリポジトリが手元にないため、基本設計の記述から起こした | 基本設計と照合済み。差があれば、基本設計を正とする |
 

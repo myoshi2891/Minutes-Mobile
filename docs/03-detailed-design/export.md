@@ -666,7 +666,7 @@ public struct ExportManifest: Equatable, Sendable, Codable {
 - 欄の順序を固定して符号化する（`PersistedJSON.encode`）。同じ内容から、同じバイト列になる。
 - `chunks` の `startSample`・`sha256`、`omissions` の `startSample`・`sampleCount`、目録の `finalizationMode` は、値がなくても欄を省かず、`null` を書く。合成された `Codable` は `nil` の欄を省くので、`ExportManifest`・`ExportManifest.Chunk`・`ExportManifest.Omission` は `encode(to:)` を自分で書き、これらの欄を `encodeNil(forKey:)` で書く（`PersistedJSON.encode` の実装によらない。§10.1 の 13・22 で、目録の JSON にこれらの欄が `null` として現れることを確かめる）。
 - 緊急書き出し（§7）の目録では、未保存の Chunk は保存時のハッシュの記録を持たないので、`sha256` は `null`、`exportedSHA256` は書き出した WAV のバイト列の値、`verification` は `unverified` にする。
-- 受け取った側は、`chunks` の SHA-256 と、展開した WAV のハッシュを比べて、改変の有無を確かめられる。`verification` が `hash_mismatch` の Chunk は、保存時と内容が違うことを示す。
+- 受け取った側は、`chunks` の `exportedSHA256`（書き出した WAV の値）と、展開した WAV のハッシュを比べて、転送の後の改変の有無を確かめられる。`sha256` は保存時の録音のハッシュ（ハッシュの記録）で、書き出した WAV と比べる値ではない。`verification` が `hash_mismatch` の Chunk では `sha256` と書き出した WAV の値が異なり（保存時と内容が違うことを示す）、`unverified` の Chunk では `sha256` が `null` である。
 - 目録には会議のメタデータ（D3）が入る。書き出しは利用者の意思なので含める（基本設計 §10）。文字起こしの本文（D2）は入れない。
 
 ### 4.3 書き込み
