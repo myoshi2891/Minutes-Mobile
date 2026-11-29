@@ -2246,6 +2246,13 @@ def worktree_location_case() -> None:
         expect("worktree-location: 大小だけが違う、ディレクトリのない作業ツリーの中", [*command, str(Path(directory) / "GONE" / "base"),
                str(repository)], 0 if sensitive else 1, "" if sensitive else "ディレクトリがない", env=env)
         expect("worktree-location: 大小だけが違う名前の隣", [*command, str(Path(directory) / "GONE-other"), str(repository)], 0, env=env)
+        # 区別しないボリュームの比較が無視しうる文字（ゼロ幅の結合子・異体字セレクタ）を挟んだ綴りも、同じ作業ツリーの中として認めない
+        for label, alias in (("ゼロ幅の結合子", "go\u200dne"), ("異体字セレクタ", "gone\ufe0f")):
+            expect(f"worktree-location: {label}を挟んだ、ディレクトリのない作業ツリーの中",
+                   [*command, str(Path(directory) / alias / "base"), str(repository)], 0 if sensitive else 1,
+                   "" if sensitive else "ディレクトリがない", env=env)
+            if (Path(directory) / alias).exists():
+                failures.append(f"worktree-location: {label}を挟んだ置き場所の判定でディレクトリを作った")
         if gone.exists():
             failures.append("worktree-location: 大小の違う置き場所の判定でディレクトリを作った")
         # 判定の間に作業ツリーが登録された（2 回目の一覧にだけ登録がある）場合は認めない。git の代わりは、2 回目以降の

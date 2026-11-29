@@ -129,6 +129,8 @@ def missing_contains(base: str, registered_path: str) -> Optional[bool]:
     登録のパスの既存の最も深い祖先までは同一性で比べ（綴りの違う祖先・ハードリンクを見逃さない）、それより下のない要素は、
     その祖先のボリュームの名前の規則で要素ごとに比べる（文字列の前方一致では、隣の gone-other を中と取り違える）。
     大文字と小文字を区別しないボリュームでは大小を無視し、正規化の違い（APFS は区別しない）はどちらでも無視する（認めない側に倒す）。
+    区別しないボリュームでは、無視されうる文字（ignorable）を除いた形が一致する場合も中とする（ゼロ幅の文字を挟んだ綴りで、
+    ディレクトリのない登録と同じ場所を、別の場所として認めない。フックが mkdir -p で作る前に拒否する）。
     """
     existing = os.path.dirname(registered_path)
     while identity(existing, registered=True) is None:
@@ -159,7 +161,29 @@ def missing_contains(base: str, registered_path: str) -> Optional[bool]:
         folded = name if sensitive else unicodedata.normalize("NFD", name).casefold()
         return unicodedata.normalize("NFD", folded)
 
-    return [key(name) for name in below[:len(rest)]] == [key(name) for name in rest]
+    def visible(name: str) -> str:
+        # 大文字と小文字を区別しないボリュームの名前の比較が無視しうる文字（書式文字・異体字セレクタなど）を除いた形。
+        # ボリュームが実際にどの文字を無視するかは写さず、除いて一致すれば同じ名前とみなす（認めない側に倒す）
+        return "".join(character for character in key(name) if not ignorable(character))
+
+    if [key(name) for name in below[:len(rest)]] == [key(name) for name in rest]:
+        return True
+    if sensitive:
+        return False
+    return [visible(name) for name in below[:len(rest)]] == [visible(name) for name in rest]
+
+
+# Unicode の Default_Ignorable_Code_Point のうち、書式文字（Cf）で表せないもの
+IGNORABLE_RANGES = ((0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x3164, 0x3164),
+                    (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
+
+
+def ignorable(character: str) -> bool:
+    """名前の比較で無視されうる文字か（ゼロ幅の結合子・方向の制御などの書式文字、異体字セレクタ、CGJ、ハングルの埋め字など）。"""
+    if unicodedata.category(character) == "Cf":
+        return True
+    point = ord(character)
+    return any(low <= point <= high for low, high in IGNORABLE_RANGES)
 
 
 def check(requested: str, source: str) -> int:
