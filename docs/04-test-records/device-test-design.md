@@ -58,7 +58,7 @@
 | 端末 | 個人の iPhone（UD-02）。機種名と OS の版を記録に書く |
 | パスコード | 設定する（保護クラスはパスコードがないと効かない。TST-DEV-03） |
 | ビルド | Personal Team の署名。試験したビルドのコミットのハッシュを記録に書く |
-| 入れ直し | 署名は約 7 日で失効する（CON-02）。試験の前にビルドを入れ直す |
+| 入れ直し | 署名は約 7 日で失効する（CON-02。Personal Team で実機に入れるための provisioning profile は、発行から 7 日で失効し、失効の後はビルドし直して入れ直す。[Apple: About your developer account](https://developer.apple.com/help/account/basics/about-your-developer-account) で確認。確認日 2026-11-29）。試験の前にビルドを入れ直す |
 | Bundle Identifier | 確定した値のビルドで行う。確定するまで、実機で実際の会議を録音しない（CON-09、BD-DEV-06） |
 
 ### 3.2 補助の機材
