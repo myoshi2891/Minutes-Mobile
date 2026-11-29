@@ -34,7 +34,7 @@
 
 | 事項 | 内容 | 節 |
 | --- | --- | --- |
-| 直前の Chunk のヘッダが不正な場合の Overlap の理由（基本設計 §5.2 の宿題） | **`hash_mismatch` に含める。** ハッシュの記録がない Chunk も同じ理由にする。隔離した書きかけは `file_missing` にする。理由の種類は増やさないので、FR-STT-03 ③は変えない | §4.2 |
+| 直前の Chunk のヘッダが不正な場合の Overlap の理由（基本設計 §5.2 の宿題） | **`hash_mismatch` に含める。** ハッシュの記録がない Chunk も同じ理由にする。隔離した書きかけは `file_missing` にする。この宿題のために理由の種類は増やさない（`discontinuous` は FR-STT-03 ①の連続の条件の理由で、別に足した。§4.2） | §4.2 |
 | 1 回の認識の単位 | 1 つの Chunk のジョブが、1 つの解析（`SpeechAnalyzer` を作る → 入力を渡す → 入力の終わりまで確定 → 終了）である。結果の時刻は入力の先頭から数える | §3.3 |
 | 入力の変換 | iOS 27 の `AnalyzerInputConverter` を使う（エンジンが受け付ける形式への変換を OS に任せる） | §3.3 |
 | 継続処理タスクの投入の名前 | iOS 27 で同期の `submit(_:)` が非推奨になった。`try await submitTaskRequest(_:)` を使う | §9 |
@@ -422,16 +422,28 @@ public enum OverlapSkipReason: String, Sendable, CaseIterable, Codable, LogSymbo
     case hashMismatch = "hash_mismatch"
     /// 両 Chunk の間に空白区間がある
     case gap
+    /// 直前の WAV の実際の終わり（開始サンプル + サンプル数）が、当該 Chunk の開始サンプルと一致しない
+    /// （一部だけ救済した WAV の後ろの欠落、直前の開始位置が不明な場合を含む）。空白区間の判定とは別に行う
+    case discontinuous
 }
 
 /// 直前の連番の Chunk の状態
 public struct PreviousChunk: Equatable, Sendable {
     public let state: ChunkFileState
+    /// 会議全体での開始サンプル（開始位置が不明な行は nil。storage.md §9 の照合 d）
+    public let startSample: Int64?
+    /// 手順 3 で読んだ WAV の実際のサンプル数（行の値ではない）
     public let sampleCount: Int
 
-    public init(state: ChunkFileState, sampleCount: Int) {
+    public init(state: ChunkFileState, startSample: Int64?, sampleCount: Int) {
         self.state = state
+        self.startSample = startSample
         self.sampleCount = sampleCount
+    }
+
+    /// WAV の実際の終わり。開始位置が不明なら nil
+    public var actualEnd: Int64? {
+        startSample.map { $0 + Int64(sampleCount) }
     }
 }
 
@@ -442,9 +454,10 @@ public enum OverlapDecision: Equatable, Sendable {
     case none(OverlapSkipReason)
 
     /// previous: 直前の連番の行（なければ nil）。
+    /// currentStart: 当該 Chunk の開始サンプル。
     /// gapAtChunkStart: 位置が当該 Chunk の開始サンプルと等しい空白区間があるか
     public static func decide(
-        sequence: ChunkSequence, previous: PreviousChunk?, gapAtChunkStart: Bool,
+        sequence: ChunkSequence, currentStart: Int64, previous: PreviousChunk?, gapAtChunkStart: Bool,
         tuning: TranscriptionTuning = TranscriptionTuning(),
     ) -> OverlapDecision {
         guard sequence.value > 0 else { return .none(.firstChunk) }
@@ -455,6 +468,8 @@ public enum OverlapDecision: Equatable, Sendable {
         case .present: break
         }
         guard !gapAtChunkStart else { return .none(.gap) }
+        // 空白区間の前後でもサンプル番号は連続するので、空白区間の判定とは別に、実際の終わりと開始の一致を確かめる
+        guard previous.actualEnd == currentStart else { return .none(.discontinuous) }
         return .overlap(sampleCount: min(tuning.overlapSamples, previous.sampleCount))
     }
 
@@ -475,10 +490,12 @@ public enum OverlapDecision: Equatable, Sendable {
 | `missing`・`quarantined` | — | なし | `file_missing` |
 | `hash_mismatch`・`invalid` | — | なし | `hash_mismatch` |
 | `present` | ある | なし | `gap` |
-| `present` | ない | 直前の Chunk の末尾 48,000 サンプル（それより短ければ全体）を先頭につなぐ | — |
+| `present`（実際の終わりが当該の開始と一致しない、または開始位置が不明） | ない | なし | `discontinuous` |
+| `present`（実際の終わりが当該の開始と一致する） | ない | 直前の Chunk の末尾 48,000 サンプル（それより短ければ全体）を先頭につなぐ | — |
 
 - 「間の空白区間」は、**位置が当該 Chunk の開始サンプルと等しい空白区間**があるかどうかで判定する。割り込みの空白区間は必ず Chunk の境界にある（割り込みの前で短い Chunk を確定するため。[recording.md](recording.md) §6）。Chunk の途中にある空白区間（`overrun`・`route_change`・`media_reset`）は、Overlap の可否に関係しない。
 - 直前の Chunk の状態は、DB の行の値ではなく、**手順 3 で読んだときの検証の結果**を使う（行が `present` でも、読んだときにハッシュが合わなければ `hash_mismatch` として扱い、行の状態も更新する）。
+- 「実際の終わり」は、直前の Chunk の開始サンプル + **手順 3 で読んだ WAV のサンプル数**である（FR-STT-03 ①）。一部だけ救済した WAV のように、終わりと当該の開始の間に欠落が残る場合は、空白区間がなくても `discontinuous` として Overlap を行わない（つなぐと、欠落を挟んだ音声を連続したものとして認識させてしまう）。空白区間の判定（`gap`）が先で、両方に当たれば `gap` を記録する。
 - Overlap なしの場合、当該 Chunk は先頭から通常どおり認識する。先頭の区間を空白として扱わない（FR-STT-03 ②）。
 - 認識の段階では、隣の Chunk の結果を見ない（ジョブを独立・冪等に保つ）。重複は統合で解決する（§6）。
 
@@ -927,28 +944,55 @@ public enum JobSelector {
 入力は、その実行番号のうち**最終状態が `succeeded` のジョブに対応する結果ファイル**だけである（`failed` のジョブの結果ファイルは、残っていても渡さない）。
 
 ```swift
+/// 境界の記録に使う、会議の Chunk の一覧の 1 件。連番 0 から最大の連番までのすべて（欠番・ファイルのない Chunk・
+/// ジョブが failed の Chunk・文字起こしに使えない Chunk を含む）を、Chunk の一覧とジョブの一覧から作って渡す
+public struct BoundaryInput: Equatable, Sendable {
+    public let sequenceNo: ChunkSequence
+    /// 現在の状態で判定し直した Overlap（§4.2 の decide。欠番なら .none(.missing)、連番 0 なら .none(.firstChunk)）
+    public let decision: OverlapDecision
+
+    public init(sequenceNo: ChunkSequence, decision: OverlapDecision) {
+        self.sequenceNo = sequenceNo
+        self.decision = decision
+    }
+}
+
 /// 統合（BD-STT-06）。純粋関数で、同じ入力から必ず同じ結果を返す（TST-STT-04）
 public enum TranscriptMerger {
-    /// transcripts: 最終状態が succeeded のジョブの結果ファイルだけを渡す（順序は問わない）
+    /// transcripts: 最終状態が succeeded のジョブの結果ファイルだけを渡す（順序は問わない）。
+    /// inventory: 境界の記録を作る Chunk の一覧（上の BoundaryInput。順序は問わない）
     public static func merge(
-        _ transcripts: [ChunkTranscript], tuning: TranscriptionTuning = TranscriptionTuning(),
+        _ transcripts: [ChunkTranscript], inventory: [BoundaryInput],
+        tuning: TranscriptionTuning = TranscriptionTuning(),
     ) -> MergeResult {
         let ordered = transcripts.sorted { $0.sequenceNo < $1.sequenceNo }
         var excludedBy: [SegmentID: TranscriptVersionDocument.Excluded] = [:]
         var boundaries: [TranscriptVersionDocument.Boundary] = []
+        var excludedCounts: [ChunkSequence: Int] = [:]
         for (offset, current) in ordered.enumerated() {
-            var count = 0
-            // 直前の連番の結果があり、Overlap を行った境界だけを比べる
+            // 重複の比較は、直前の連番の結果があり（どちらも succeeded）、Overlap を行った境界だけ
             let isAdjacent = offset > 0 && ordered[max(0, offset - 1)].sequenceNo.value + 1 == current.sequenceNo.value
             if current.overlap.applied, isAdjacent {
                 let found = duplicates(before: ordered[offset - 1], after: current, already: excludedBy, tuning)
-                count = found.count
+                excludedCounts[current.sequenceNo] = found.count
                 excludedBy.merge(found) { first, _ in first }
             }
-            if current.sequenceNo.value > 0 {
+        }
+        // 境界の記録は、結果ファイルの有無によらず、一覧のすべての連番（0 を含む）に 1 件ずつ作る
+        let transcribed = Dictionary(ordered.map { ($0.sequenceNo, $0) }) { first, _ in first }
+        for input in Set(inventory.map(\.sequenceNo)).sorted() {
+            let decision = inventory.first { $0.sequenceNo == input }?.decision ?? .none(.missing)
+            if let current = transcribed[input] {
                 boundaries.append(TranscriptVersionDocument.Boundary(
-                    sequenceNo: current.sequenceNo, overlapApplied: current.overlap.applied,
-                    reason: current.overlap.reason, excludedCount: count,
+                    sequenceNo: input, transcribed: true, overlapApplied: current.overlap.applied,
+                    reason: current.overlap.reason, excludedCount: excludedCounts[input] ?? 0,
+                ))
+            } else {
+                // 結果ファイルがない（failed・使えない・欠番）。判定し直した値を記録する: 行わない判定なら、その理由。
+                // 行う判定（Chunk は使えたが文字起こしに失敗した）なら overlapApplied は真で理由は nil、transcribed は偽
+                let skip: OverlapSkipReason? = if case let .none(reason) = decision { reason } else { nil }
+                boundaries.append(TranscriptVersionDocument.Boundary(
+                    sequenceNo: input, transcribed: false, overlapApplied: skip == nil, reason: skip, excludedCount: 0,
                 ))
             }
         }
@@ -1088,7 +1132,7 @@ public enum TranscriptMerger {
 | 7 | 包含でなければ、**類似**（1 − 編集距離 ÷ 長い方の長さ。どちらかが空なら 0）が 0.8 以上なら重複とみなして、**信頼度の高い方を残す**。同点の場合と、どちらか一方でも信頼度を取得できない場合は前の Chunk 側を残す（取得できない値を 0 として比べない。数値で比べるのは両方が取得できたときだけ。根拠 `similar`） |
 | 8 | しきい値に届かない組は、別の発話として両方残す（取りこぼしより、二重に残す方を選ぶ） |
 | 9 | 採用したセグメントを、開始サンプル・連番・番号の順に並べる |
-| 10 | 境界ごとに記録を作る（後ろ側の Chunk の連番、Overlap を行ったか、行わなかった理由、除外した件数）。Overlap を行わなかった境界は、理由を記録して除外 0 件にする（FR-STT-03 ③） |
+| 10 | 境界ごとに記録を作る（後ろ側の Chunk の連番、文字起こしの結果が統合に入ったか（`transcribed`）、Overlap を行ったか、行わなかった理由、除外した件数）。Overlap を行わなかった境界は、理由を記録して除外 0 件にする（FR-STT-03 ③）。**記録は、結果ファイルの一覧ではなく Chunk の一覧（`inventory`）から作る**: 連番 0（`first_chunk`）、欠番（`missing`）、ファイルのない・傷んだ Chunk、ジョブが `failed` の Chunk・文字起こしに使えない Chunk にも 1 件ずつ作り、理由は §4.2 で判定し直した値にする（Chunk 自体は Overlap の条件を満たすが文字起こしに失敗した場合は、判定どおり `overlapApplied` が真・理由が `null`・`transcribed` が偽・除外 0 件。**`overlapApplied` が偽の記録は、必ず理由を持つ**）。重複の比較（順 1〜8）は、これまでどおり隣り合う 2 つの結果ファイル（どちらも `succeeded`）の間だけで行う |
 
 統合は時計・乱数・I/O を使わない。同じ結果ファイルの集まりからは、渡す順序によらず、同じ結果になる（TST-STT-04）。
 
@@ -1101,7 +1145,7 @@ public enum TranscriptMerger {
 | `version`・`runNo`・`createdAt`・`engine` | 版、実行番号、作成日時、エンジンの情報 | FR-STT-09 |
 | `segments` | 採用したセグメント（ID・開始と終了のサンプル番号・本文・信頼度）を時刻順に | 表示・再生位置・書き出し |
 | `excluded` | 除外したセグメントと、どのセグメントの重複とみなしたか・根拠・判定に使った値（1,000 倍の整数） | 判定の確認（FR-STT-03） |
-| `boundaries` | 境界ごとの記録 | 同上 |
+| `boundaries` | 境界ごとの記録（連番 0 を含む全連番に 1 件。連番・`transcribed`（文字起こしの結果が統合に入ったか）・`overlapApplied`・理由・除外した件数。§6.1 の規則 10）。検証の規則: `overlapApplied` が偽なら理由が必須、真なら理由は `null`、`transcribed` が偽なら除外は 0 件 | 同上 |
 | `failedChunks` | 文字起こしに失敗した Chunk（連番と範囲） | 失敗区間の表示と再試行（FR-TRV-02） |
 | `unavailableChunks` | 利用できなかった Chunk（連番、範囲、ファイルの状態。欠番は範囲と状態が `null`） | 空白の表示（FR-TRV-03） |
 | `gaps` | 空白区間の写し（位置・長さ・理由） | 空白の表示（FR-TRV-03） |
@@ -1298,16 +1342,37 @@ public enum BackgroundGrant: String, Equatable, Sendable, CaseIterable, LogSymbo
     case refused
 }
 
+/// 1 回の投入を表す値。打ち切りの事象をその投入に結びつける（前の投入の打ち切りを、次の投入に当てない）
+public struct BackgroundSubmissionID: Hashable, Sendable {
+    public let value: UUID
+
+    public init(value: UUID) {
+        self.value = value
+    }
+}
+
+/// begin の結果。投入できなかった（refused）場合は submission が nil で、その投入の打ち切りは届かない
+public struct BackgroundStart: Equatable, Sendable {
+    public let grant: BackgroundGrant
+    public let submission: BackgroundSubmissionID?
+
+    public init(grant: BackgroundGrant, submission: BackgroundSubmissionID?) {
+        self.grant = grant
+        self.submission = submission
+    }
+}
+
 /// バックグラウンドでの実行（注入点。BD-STT-07）。本番は ContinuedProcessingExecution、テストは FakeBackgroundExecution。
 /// 引数に文字列がないので、会議タイトルや本文を表示へ渡せない（SEC-PLT-07）
 public protocol BackgroundExecution: Sendable {
     /// 前面で、文字起こしの開始と同時に呼ぶ
-    func begin(totalUnits: Int) async -> BackgroundGrant
+    func begin(totalUnits: Int) async -> BackgroundStart
     /// ジョブが 1 つ終わるたびに呼ぶ（進捗を報告し続けないと、システムが打ち切る）
     func report(completedUnits: Int, totalUnits: Int) async
     func end(success: Bool) async
-    /// システムが打ち切ったら要素を 1 つ流す
-    func expirations() -> AsyncStream<Void>
+    /// システムが打ち切ったら、打ち切られた投入の値を 1 つ流す。手順の側は、いまの投入と一致するものだけを処理し、
+    /// 終わった投入・前の投入のもの（遅れて届いた・流れに残っていた）は捨てる
+    func expirations() -> AsyncStream<BackgroundSubmissionID>
 }
 ```
 
@@ -1325,12 +1390,14 @@ actor ContinuedProcessingExecution: BackgroundExecution {
     /// "<Bundle Identifier>.transcription"。許可する識別子は、末尾に ".*" を付けた形で宣言する
     private let identifierPrefix: String
     private let ids: any IDGenerator
-    private let expirationStream: AsyncStream<Void>
-    private let expirationContinuation: AsyncStream<Void>.Continuation
+    private let expirationStream: AsyncStream<BackgroundSubmissionID>
+    private let expirationContinuation: AsyncStream<BackgroundSubmissionID>.Continuation
     /// いまの投入のタスク（currentIdentifier と同じ識別子のものだけを持つ）
     private var task: BGContinuedProcessingTask?
     /// いまの投入の識別子。end(success:) はこの投入にだけ当てる。拒否された・終わった投入では nil
     private var currentIdentifier: String?
+    /// いまの投入の値（currentIdentifier の末尾の UUID）。打ち切りの事象に添える
+    private var currentSubmission: BackgroundSubmissionID?
     /// タスクが届く前に終わった投入の結果（投入の識別子ごと）。届いたタスクには、同じ識別子の結果だけを当てる
     private var recordedOutcomes: [String: Bool] = [:]
     private var completedUnits: Int64 = 0
@@ -1343,7 +1410,7 @@ actor ContinuedProcessingExecution: BackgroundExecution {
     init(bundleIdentifier: String, ids: any IDGenerator) {
         identifierPrefix = "\(bundleIdentifier).transcription"
         self.ids = ids
-        (expirationStream, expirationContinuation) = AsyncStream.makeStream(of: Void.self)
+        (expirationStream, expirationContinuation) = AsyncStream.makeStream(of: BackgroundSubmissionID.self)
     }
 
     /// アプリの起動時に 1 回だけ呼ぶ（同じ識別子を 2 回登録すると、システムがアプリを終了させる）。
@@ -1362,15 +1429,18 @@ actor ContinuedProcessingExecution: BackgroundExecution {
         }
     }
 
-    func begin(totalUnits: Int) async -> BackgroundGrant {
+    func begin(totalUnits: Int) async -> BackgroundStart {
         self.totalUnits = Int64(totalUnits)
         completedUnits = 0
         // 前の投入のタスクが残っていれば完了させる（この投入の end(success:) で前の投入のタスクを完了させない）
         task?.setTaskCompleted(success: false)
         task = nil
-        let identifier = "\(identifierPrefix).\(ids.makeUUID().uuidString.lowercased())"
+        let uuid = ids.makeUUID()
+        let submission = BackgroundSubmissionID(value: uuid)
+        let identifier = "\(identifierPrefix).\(uuid.uuidString.lowercased())"
         // 投入の await の間に届くタスクを照らせるよう、await の前にこの投入の識別子にする
         currentIdentifier = identifier
+        currentSubmission = submission
         let request = BGContinuedProcessingTaskRequest(
             identifier: identifier, title: Self.title, subtitle: Self.subtitle,
         )
@@ -1378,13 +1448,14 @@ actor ContinuedProcessingExecution: BackgroundExecution {
         request.strategy = .fail
         do {
             try await BGTaskScheduler.shared.submitTaskRequest(request)
-            return .granted
+            return BackgroundStart(grant: .granted, submission: submission)
         } catch {
             // 拒否・未対応。この投入のタスクは届かないので、結果を記録する先にしない。前面にいる間だけ進める
             if currentIdentifier == identifier {
                 currentIdentifier = nil
+                currentSubmission = nil
             }
-            return .refused
+            return BackgroundStart(grant: .refused, submission: nil)
         }
     }
 
@@ -1401,6 +1472,7 @@ actor ContinuedProcessingExecution: BackgroundExecution {
             return
         }
         currentIdentifier = nil
+        currentSubmission = nil
         guard let attached = task else {
             // タスクがまだ届いていない（投入の直後に終わった）。届いたら、この投入の結果ですぐに完了させる
             recordedOutcomes[identifier] = success
@@ -1410,7 +1482,7 @@ actor ContinuedProcessingExecution: BackgroundExecution {
         task = nil
     }
 
-    nonisolated func expirations() -> AsyncStream<Void> {
+    nonisolated func expirations() -> AsyncStream<BackgroundSubmissionID> {
         expirationStream
     }
 
@@ -1429,8 +1501,9 @@ actor ContinuedProcessingExecution: BackgroundExecution {
         continued.progress.totalUnitCount = totalUnits
         continued.progress.completedUnitCount = completedUnits
         let continuation = expirationContinuation
-        // システムが打ち切る。手順の側が、処理中のジョブを中止してから end(success: false) を呼ぶ
-        continued.expirationHandler = { continuation.yield() }
+        // この投入の値を添えて流す。手順の側が、いまの投入と一致するときだけ処理中のジョブを中止し、end(success: false) を呼ぶ
+        guard let submission = currentSubmission else { return }
+        continued.expirationHandler = { continuation.yield(submission) }
     }
 }
 ```
@@ -1449,14 +1522,14 @@ actor ContinuedProcessingExecution: BackgroundExecution {
 | --- | --- |
 | 前面で開始する | 実行の開始（§7）と同時に `begin(totalUnits:)` を呼ぶ |
 | 背面に回る・ロックされる | `granted` なら、ジョブを進める。`refused` なら、実行中のジョブが終わったところで止まる（OS がアプリをサスペンドする） |
-| システムが打ち切る（`expirations()`） | 実行中のジョブを中止し（`engine.cancel()`。分類 `SYSTEM_EXPIRED`）、完了の処理を待ってから `end(success: false)` を呼ぶ |
+| システムが打ち切る（`expirations()`） | 流れた投入の値が、いまの投入（`begin` の戻り値の `submission`。手順の側が持つ）と一致するときだけ、実行中のジョブを中止し（`engine.cancel()`。分類 `SYSTEM_EXPIRED`）、完了の処理を待ってから `end(success: false)` を呼ぶ。**一致しない値（終わった投入・前の投入のもの）は捨てる**。手順の側は、`end(success:)` を呼んだ時点・`refused` の時点で、持っている投入の値を消す（以後に届くその投入の打ち切りは、どれとも一致しない）。打ち切りの流れはアプリの寿命の間 1 本なので、前の投入の打ち切りが流れに残っていても、次の投入のジョブを中止・失敗させない |
 | 前面に戻る | 開始条件を評価し直し、`pending` のジョブがあれば `begin` からやり直す |
 | 実行番号が終わる | `end(success: true)` |
 | タスクが届く前に終わる（投入の直後に実行番号が終わる・打ち切る） | `end(success:)` が結果を**投入の識別子ごとに**記録し、後から届いたタスク（`attach`）を、タスクの識別子（`identifier`。投入の要求と同じ値）と同じ投入の結果ですぐに完了させる。いまの投入（`currentIdentifier`）のタスクだけを `task` として持ち、`end(success:)` はいまの投入にだけ当てる。前の投入のタスクが次の投入（B）の `begin` の後に届いても、B のタスクとして扱わず、B の `end` で完了させない（記録があればその結果で、なければ失敗として、届いた時点で完了させる）。拒否された投入は、タスクが届かないので記録しない。届かないまま残る記録は、許可されて届かなかった投入の数だけで、プロセスの終了で消える |
 | アプリが終了した | 次の起動で回収して再開する（§5.4） |
 
 - どの局面でも、Chunk 単位で状態が永続化されているので、失うのは処理中の 1 Chunk 分の計算だけである。
-- テストの差し替え（`FakeBackgroundExecution`）は、`begin` の戻り値を指定でき、打ち切りを任意の時点で流せる。呼び出しの記録（進捗の値）を検査できる。
+- テストの差し替え（`FakeBackgroundExecution`）は、`begin` の戻り値を指定でき、打ち切りを任意の時点で、任意の投入の値で流せる。呼び出しの記録（進捗の値）を検査できる。
 - 古典的な `BGProcessingTask` は MVP で使わない（基本設計 §9）。
 
 ---
@@ -1501,7 +1574,7 @@ actor ContinuedProcessingExecution: BackgroundExecution {
 
 | 順 | テスト | 確かめること | 要件 |
 | --- | --- | --- | --- |
-| 1 | Overlap の判定 | §4.2 の表の全行。直前の Chunk が 3 秒より短い場合 | TST-STT-08 |
+| 1 | Overlap の判定 | §4.2 の表の全行。直前の Chunk が 3 秒より短い場合。空白区間がなく、直前の実際の終わりが当該の開始より手前（一部だけ救済した WAV）・開始位置が不明のそれぞれで `discontinuous` になること。空白区間もあれば `gap` になること | TST-STT-08 |
 | 2 | 時刻の変換 | 既知の値で、会議全体のサンプル番号になること。Overlap の中で終わる結果が捨てられること | FR-STT-03 |
 | 3 | ジョブの状態遷移の網羅 | 全状態 × 全事象。§5.1 の表だけが許されること | TST-GEN-06 |
 | 4 | 失敗の分類と回数 | 回数に数えない分類で回数が戻ること。数える分類が上限で `failed` になること | FR-STT-02 |
@@ -1525,6 +1598,8 @@ actor ContinuedProcessingExecution: BackgroundExecution {
 | 22 | バックグラウンド（結合） | 投入の成功・拒否・打ち切りを差し替えて、ジョブの状態が正しく戻ること。進捗がジョブごとに報告されること。タスクが届く前に `end(success:)` を呼ぶと、後から届いたタスクがその結果ですぐに完了し、次の `begin` の後に届いたタスクには前の結果が当たらないこと。投入 A を終えて投入 B を始めた後に A のタスクが届くと、A の結果で完了し、B のタスクとして持たれず、B の `end` が B のタスクだけを完了させること（A のタスクを二重に完了させない） | NFR-PWR-03 |
 | 23 | エンジンの中止の契約 | `AnalyzerSpeechEngine` の準備の 2 つの `await`（ロケールの問い合わせ・入力の変換）と解析の作成・開始を、試験用の初期化子で差し替えられる関数にする（本番は §3.3 の SDK の呼び出し）。それぞれの `await` で止め、そこで `cancel()` を呼ぶ。`cancel()` が操作の終了の後に戻り、解析が作られず・始まらず（作成と開始の回数が 0）、その後に何も始まらないこと。解析の実行中の `cancel()` では、`cancelAndFinishNow()` の後に戻ること。実行中でなければ直ちに戻ること。前の操作の終了前の `transcribe` が始まらないこと | NFR-PWR-02、TST-STT-06 |
 | 24 | 止まっていない実行（結合） | 差し替えのエンジンの `cancel()` を戻さず、上限（`stopConfirmTimeoutMs`）を時計の注入で過ぎさせる。次の試行も別のジョブも `processing` に入らず、理由が `engine_not_stopped` で、ログ `engine_stop_unconfirmed` が出ること。`cancel()` を戻すと `engine_stop_confirmed` が出て、再開すること | NFR-PWR-02 |
+| 25 | 古い打ち切り（結合） | 投入 A の打ち切りを、A の `end` の後（次の投入 B の `begin` の後）に A の値で流す。B のジョブが中止されず、`SYSTEM_EXPIRED` で失敗せず、B の `end` が呼ばれないこと。B の値で流した打ち切りは、B のジョブを中止すること。`refused` の後に流れた打ち切りが何も変えないこと | TST-DEV-11、TST-GEN-05 |
+| 26 | 境界の記録の網羅（単体） | 連番 0・欠番・ファイルのない Chunk・ジョブが `failed` の Chunk・使えない Chunk を含む一覧で、統合の境界の記録が連番ごとに 1 件ずつでき、理由（`first_chunk`・`missing`・`file_missing` など）を持つこと。結果ファイルのない Chunk の前後で重複の比較が行われないこと | FR-STT-03、TST-STT-08 |
 
 ### 11.2 合成音声と差し替え
 
@@ -1648,7 +1723,7 @@ actor ContinuedProcessingExecution: BackgroundExecution {
 | バックグラウンド・ロック中に音声認識が動く | エンジンが必要とする資源による | TST-DEV-10・11 |
 | 起動ハンドラが、登録のときに渡したキューの上で呼ばれる | SDK のヘッダの説明による | TST-DEV-11（`assumeIsolated` が停止しないこと） |
 | 日本語の精度・速度 | 端末・話者・音質による。保証しない | 実時間比と信頼度を記録する |
-| 2026-11-27 に変えた・足したコード片（§2 の `TranscriptionTuning`、§3.3 の `transcribe`・`run`・`cancel`、§8.1 の `StartConditions`・`evaluate`、§9 の `ContinuedProcessingExecution`）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 文字起こしの実装の最初にビルドとテストで確かめ、本書を直す |
+| 2026-11-27〜29 に変えた・足したコード片（§2 の `TranscriptionTuning`、§3.3 の `transcribe`・`run`・`cancel`、§4.2 の `OverlapSkipReason.discontinuous`・`PreviousChunk`・`decide`、§6.1 の `BoundaryInput`・`merge`、§8.1 の `StartConditions`・`evaluate`、§9 の `BackgroundSubmissionID`・`BackgroundStart`・`BackgroundExecution`・`ContinuedProcessingExecution`）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 文字起こしの実装の最初にビルドとテストで確かめ、本書を直す |
 | 実エンジンで、中止から `cancel()` が戻るまでの時間。上限 5 秒が足りる | 測っていない（言語アセットを取得していないので、認識を実行していない） | 文字起こしの実装の最初（Mac・実機の TST-STT-07）。測った値をここに記録し、上限を見直す |
 | 統合の規則が Minutes P2 §11 と一致する | 参照元のリポジトリが手元にないため、基本設計の記述から起こした | 基本設計と照合済み。差があれば、基本設計を正とする |
 

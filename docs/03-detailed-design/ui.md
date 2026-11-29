@@ -133,19 +133,19 @@
 
 | 順 | 要素 | もとになる値 |
 | --- | --- | --- |
-| 1 | 最上位の問題（あれば）。重大度が最上位のものを 1 件、3 点で出す | `RecordingStore.topProblem`（§6） |
+| 1 | 最上位の問題（あれば）。最も高い重大度の問題を**すべて**、それぞれ 3 点で並べて出す（1 件に絞らない） | `RecordingStore.topProblems`（§6） |
 | 2 | 状態（アイコンと文字）: 「録音中」「中断中」「入力を切り替え中」「準備中」「停止処理中」 | `RecordingSnapshot.state` |
 | 3 | 経過時間（大きな等幅の数字） | `RecordingStore.elapsedText`（§5.2） |
 | 4 | 入力レベルの表示（棒）。「動きを減らす」の設定では、変化をゆるやかにする | `inputLevel` |
 | 5 | 入力の種別: 「内蔵マイク」「有線のマイク」「Bluetooth」「USB」「その他」 | `route` |
 | 6 | 「保存済み N 件」「あと約 N 分録音できます」 | `savedChunks`、残りの分数 |
-| 7 | そのほかの問題（あれば、一覧で） | `RecordingStore.problems` |
+| 7 | そのほかの問題（あれば、一覧で。最上位に出したものは除く） | `RecordingStore.problems` から `topProblems` を除いたもの |
 | 8 | 「停止」（中断中は、その上に「再開」） | — |
 | 9 | 「一覧へ」 | — |
 
 - **停止は確認のダイアログを挟む**: 「録音を停止しますか」・「停止する」・「続ける」。「停止する」で `RecordingService.stop()` を呼ぶ。停止処理中は、ボタンを無効にして「保存しています」を出す。
 - 停止が終わると、会議詳細（SC-05）へ進む。確定できなければ、そこから確定待ち（SC-06）へ進める。
-- 中断中は、問題 `recording_interrupted` を最上位に出す（FR-INT-02）。「再開」は `RecordingService.resume()` を呼ぶ。
+- 中断中は、問題 `recording_interrupted` を最上位に出す（FR-INT-02）。**中断中に未保存の Chunk があれば、`chunk_unsaved`（件数と「終了すると失われる」）も同じ最上位に並べて出す**（FR-SAV-05。どちらも重大度が最上位なので、`topProblems` が両方を返す。中断の表示で未保存の警告を隠さない）。「再開」は `RecordingService.resume()` を呼ぶ。
 - 状態の表示は、色・アイコン・文字の 3 つで示す（NFR-UX-02）。状態が変わったら、VoiceOver に読み上げさせる（§9）。
 
 ### 4.4 会議一覧（SC-02）と会議詳細（SC-05）
@@ -284,7 +284,7 @@ public protocol SummaryModelAvailabilityProviding: Sendable {
 | 書きかけを救済した | 「保存の途中だった録音 N 件を復元しました」 |
 | 書きかけを隔離した | 問題 `part_files_quarantined` の 3 点 |
 | 位置の分からない録音を登録した（ハッシュの記録がない・読めない WAV。[storage.md](storage.md) §9 の照合 d） | 「位置の分からない録音 N 件があります。この会議は欠けた部分を承知のうえで確定できます」と「確認する」 |
-| DB を作り直した | 復旧の結果の、作り直しの照合でハッシュが合わなかった Chunk の数と、ハッシュの記録を読めなかった Chunk の数（[storage.md](storage.md) §9）が**どちらも 0 のときだけ**、問題 `database_rebuilt`（「録音は無事です」）の 3 点。どちらかが 1 以上なら、「録音は無事」を出さず、問題 `database_rebuilt_damaged` の 3 点（N は 2 つの数の和） |
+| DB を作り直した | 復旧の結果の、作り直しの照合でハッシュが合わなかった Chunk の数、ハッシュの記録を読めなかった Chunk の数、作り直した会議で隔離した書きかけの数（[storage.md](storage.md) §9）が**3 つとも 0 のときだけ**、問題 `database_rebuilt`（「録音は無事です」）の 3 点。どれかが 1 以上なら、「録音は無事」を出さず、問題 `database_rebuilt_damaged` の 3 点（N は 3 つの数の和） |
 | 削除の続きを行った | 表示しない（利用者が求めた削除の完了である） |
 
 「確認する」は確定待ち（SC-06）へ、「閉じる」は一覧へ進む。
@@ -368,9 +368,11 @@ final class RecordingStore {
         ElapsedFormat.clock(milliseconds: snapshot?.elapsedMs ?? 0)
     }
 
-    /// 最上位に出す問題（重大度の高い順の先頭）
-    var topProblem: ProblemPresentation? {
-        problems.max { $0.severity < $1.severity }
+    /// 最上位に並べて出す問題。最も高い重大度の問題をすべて返す（1 件に絞らない。中断中に未保存があれば、
+    /// recording_interrupted と chunk_unsaved の両方）。並びはサービスが流した順のまま
+    var topProblems: [ProblemPresentation] {
+        guard let highest = problems.map(\.severity).max() else { return [] }
+        return problems.filter { $0.severity == highest }
     }
 
     /// 録音の開始のたびに呼ぶ。返した世代を、値の列の購読に渡す
@@ -402,7 +404,7 @@ final class RecordingStore {
 | 経過時間 | `累積サンプル数 ÷ 16,000 + 閉じた空白区間の長さの合計`（`RecordingSnapshot.elapsedMs`）。Store は、この値以外から時間を作らない |
 | 中断中 | 累積サンプル数も、閉じた空白区間の合計も増えないので、表示は止まる。再開して空白区間が閉じた時点で、その長さが加わる |
 | 世代 | 録音の開始のたびに `beginSession()` で世代を進める。前の録音の値（遅れて届いたもの）は捨てる |
-| 問題 | サービスが、`ProblemPresentation` の配列（重大度つき）を流す。Store は、重大度の高いものを最上位に出す |
+| 問題 | サービスが、`ProblemPresentation` の配列（重大度つき）を流す。成り立っている問題はすべて流す（中断中に未保存があれば、`recording_interrupted` と `chunk_unsaved` の両方）。Store は、最も高い重大度の問題をすべて最上位に出す |
 
 時計を進めても、スナップショットが同じなら表示は変わらない（Store は時計を持たない）。
 
@@ -472,13 +474,14 @@ public struct ProblemPresentation: Equatable, Sendable {
         case .transcriptVersionRejected, .exportInsufficientSpace, .exportIntegrityWarning: .warning
         case .exportFailed, .deletionIncomplete, .engineUnavailable, .databaseRebuiltDamaged: .warning
         case .alreadyRecording, .recoveredAfterTermination, .databaseRebuilt, .transcriptionDeferred: .notice
+        case .exportAudioMissing: .warning
         case .exportUnavailable, .notificationsDenied: .notice
         }
     }
 }
 ```
 
-- 問題は、種類（`ProblemKind`。28 種。[architecture.md](architecture.md) §8.2）と、差し込む数（あれば）だけで表す。**文字列を差し込めない**ので、エラーの説明文・パス・本文が画面に出る経路がない。
+- 問題は、種類（`ProblemKind`。29 種。[architecture.md](architecture.md) §8.2）と、差し込む数（あれば）だけで表す。**文字列を差し込めない**ので、エラーの説明文・パス・本文が画面に出る経路がない。
 - 3 点の文言は、種類ごとに String Catalog に 1 組だけ置く（鍵は `problem.{種類}.what`・`.safety`・`.action`）。画面ごとに文を組み立てない。
 - 重大度は 3 段階で、色・アイコン・文字（「お知らせ」「警告」「重要」）の 3 つで示す。録音が止まっている・失われうる状態（6 種）は最上位にする。
 - `severity(of:)` は `default` を書かない。問題の種類を足すと、重大度を決めるまでビルドが通らない。String Catalog に 3 つの鍵が揃っていることは、単体テストで確かめる（§11.1）。
@@ -498,12 +501,12 @@ public struct ProblemPresentation: Equatable, Sendable {
 | `storage_critical` | 重要 | 空き容量がほとんどありません | 録音は続いています。あと約 N 分で保存できなくなります | すぐに不要なデータを削除するか、録音を停止してください |
 | `chunk_unsaved` | 重要 | 録音を保存できていません | 録音は続いていますが、直近の N 件（1 件は最長 30 秒）はまだ保存できていません。アプリが終了すると、この分は失われます | 不要なデータを削除して、空き容量を作ってください。アプリを終了しないでください |
 | `storage_exhausted` | 重要 | 保存できない状態が続いたため、録音を停止しました | 保存済みの録音は無事です。未保存の N 件は、アプリが終了すると失われます | 空き容量を作ってから「再試行」を押してください。すぐに空けられない場合は「未保存分を書き出す」で退避できます |
-| `finalization_blocked` | 警告 | 録音を確定できません | 録音の一部（N か所）が欠けているか、保存時と一致しないか、まだ保存できていません。保存済みの録音は無事です。保存できていない分がある場合、その分はアプリが終了すると失われます | 内容を確かめて「再試行」するか、欠けた部分を承知のうえで確定してください |
+| `finalization_blocked` | 警告 | 録音を確定できません | 録音の一部（N か所）が欠けているか、保存時と一致しないか、確かめられないか、まだ保存できていません。保存時と一致することを確かめた部分は無事です。それ以外の部分は失われている可能性があり、保存できていない分はアプリが終了すると失われます | 内容を確かめて「再試行」するか、欠けた部分を承知のうえで確定してください |
 | `unreadable_meeting` | 警告 | この会議の情報を読み込めません | 録音のファイルは、削除されずに残っています | 操作は不要です。不要であれば、この会議を削除できます |
 | `recovered_after_termination` | お知らせ | 前回、録音の途中でアプリが終了しました | 保存済みの録音は無事です。終了の直前の録音は、失われた可能性があります | 会議を開いて、内容を確かめてください |
 | `part_files_quarantined` | 警告 | 録音の一部（N 件）を復元できませんでした | 復元できなかった分は、文字起こしに使えません。ファイルは削除せずに残しています | 会議を開いて、欠けた部分を確かめてください |
 | `database_rebuilt` | お知らせ | 会議の一覧を作り直しました | 録音は無事です。録音のファイルから一覧を復元しました | 操作は不要です。文字起こしの途中だった会議は、会議を開いて「文字起こしを再開する」を押してください |
-| `database_rebuilt_damaged` | 警告 | 会議の一覧を作り直しました | 作り直しで、保存時と内容が一致しない録音か、確かめられない録音（合わせて N 件）が見つかりました。残りの録音は無事です | 会議を開いて、使えない部分を確かめてください。文字起こしの途中だった会議は、「文字起こしを再開する」を押してください |
+| `database_rebuilt_damaged` | 警告 | 会議の一覧を作り直しました | 作り直しで、保存時と内容が一致しない録音、確かめられない録音、復元できなかった書きかけの録音（合わせて N 件）が見つかりました。残りの録音は無事です | 会議を開いて、使えない部分を確かめてください。文字起こしの途中だった会議は、「文字起こしを再開する」を押してください |
 | `engine_unavailable` | 警告 | いま、文字起こしを使えません | 録音は無事です。録音と書き出しは使えます | 「設定」で対応状況を確かめてください |
 | `transcription_deferred` | お知らせ | 文字起こしを一時的に見合わせています | 録音は無事です | 条件が戻ると自動で再開します。すぐに実行することもできます |
 | `transcription_segment_failed` | 警告 | 一部の区間（N か所）を文字起こしできませんでした | 録音は無事です。ほかの区間の文字起こしは表示しています | その区間の「再試行」を押してください |
@@ -512,6 +515,7 @@ public struct ProblemPresentation: Equatable, Sendable {
 | `export_insufficient_space` | 警告 | 書き出しに必要な空き容量が足りません | 録音は無事です | 不要なデータを削除してから、もう一度お試しください |
 | `export_integrity_warning` | 警告 | 録音の一部（N 件）が、保存時と内容が一致しません | 一致しない部分は、内容が変わっている可能性があります。残りは無事です | このまま書き出すか、やめるかを選んでください |
 | `export_unavailable` | お知らせ | いまは書き出せません | 録音は無事です | 録音の停止と確定の後に、もう一度お試しください |
+| `export_audio_missing` | 警告 | 連結した録音を作れません | 録音の一部に、長さの分からない欠落があります。その部分の音声は失われています | 「録音一式（ZIP）」で書き出してください。欠落の範囲は目録で確かめられます |
 | `export_failed` | 警告 | 書き出せませんでした | 録音は無事です。アプリの中のデータは変わっていません | もう一度お試しください |
 | `deletion_incomplete` | 警告 | 削除を最後まで完了できませんでした | ほかの会議の録音は無事です。この会議は一覧から消えています | 次にアプリを開いたときに、残りを自動で削除します |
 | `notifications_denied` | お知らせ | 通知が許可されていません | 録音に影響はありません | 録音の中断を通知で知りたい場合は、「設定」アプリで通知を許可してください |
@@ -859,14 +863,14 @@ nonisolated struct LiveActivityPresenter: RecordingStatusPresenting {
 
 | 順 | テスト | 確かめること | 要件 |
 | --- | --- | --- | --- |
-| 1 | 問題の網羅 | 28 種のすべてが、重大度と 3 つの鍵を持つ。String Catalog に 84 の鍵がすべてあり、空でない。`microphone_close_unconfirmed` が最上位になる | NFR-UX-04 |
+| 1 | 問題の網羅 | 29 種のすべてが、重大度と 3 つの鍵を持つ。String Catalog に 87 の鍵がすべてあり、空でない。`microphone_close_unconfirmed` が最上位になる | NFR-UX-04 |
 | 2 | 経過時間 | スナップショットの値から式どおりになる。中断中に変わらない。書式（`0:05`・`1:02:03`） | FR-REC-06 |
 | 3 | ロック画面の値 | 状態の写像。録音していない状態では `nil`。値の型に文字列がない | SEC-PLT-07 |
 | 4 | タイトルの検証 | 改行・制御文字の除去、100 文字、空白だけ | TST-SEC-06 |
 | 5 | 一覧の状態 | 会議の状態からの写像 | FR-MTG-01 |
 | 6 | キーボードの判定 | `.keyboard` を拒否し、ほかを許可する | TST-SEC-10 |
 | 7 | コピーの指定 | `ClipboardWriter.options` が、端末内限定と、現在の時刻 + 300 秒の有効期限を返す | TST-SEC-08 |
-| 8 | 録音中の Store | 値を流して表示の値を確かめる。古い世代の値が捨てられる。最上位の問題が、重大度の高い順で選ばれる | TST-GEN-05 |
+| 8 | 録音中の Store | 値を流して表示の値を確かめる。古い世代の値が捨てられる。最上位の問題が、最も高い重大度のものすべてになる。中断中に未保存がある（`recording_interrupted` と件数つきの `chunk_unsaved` を流す）とき、両方が最上位に出る | TST-GEN-05、FR-INT-02、FR-SAV-05 |
 | 9 | 同意確認の Store | 主ボタンの処理でだけ、同意確認の値が作られる。段階 2 では、承知のスイッチがないと開始できない | FR-CNS-01 |
 | 10 | 確定待ちの Store | 理由の一覧と、失われる範囲の表示。例外確定は、確認の後にだけ要求される | FR-FIN-02 |
 | 11 | 詳細の Store | 版の内容から、セグメント・空白区間・失敗区間・利用できなかった区間が、時刻順に並ぶ。使えない版では、以前の版が出る。作り直しの保留のある `transcribing` の会議だけに「文字起こしを再開する」が出て、状態の帯が保留の理由を示す（保留のない `transcribing`・`finalized` の会議には出ない） | FR-TRV-02・03 |
@@ -877,6 +881,7 @@ nonisolated struct LiveActivityPresenter: RecordingStatusPresenting {
 | 16 | UI テスト: 確定待ち | 理由の表示と、例外確定の確認 | FR-FIN-02 |
 | 17 | UI テスト: 覆い | 前面でなくなると覆いが出る。シートを出した状態でも出る | TST-SEC-09 |
 | 18 | UI テスト: アクセシビリティ | 開始・停止の名前が一意。最大の文字サイズで、開始と停止に届く | NFR-UX-01 |
+| 19 | 復旧の結果の表示 | DB の作り直しで、ハッシュの不一致 0 件・記録を読めない Chunk 0 件・隔離した書きかけ 1 件以上の結果から、`database_rebuilt` ではなく `database_rebuilt_damaged`（N は隔離の数）が出ること。3 つとも 0 件なら `database_rebuilt` になること | NFR-UX-04、TST-RCV-04 |
 
 ### 11.2 差し替えと起動の引数
 
@@ -970,7 +975,7 @@ UI テストは、差し替えた構成でアプリを起動する（[architectu
 | --- | --- | --- |
 | 各画面の配置・文言・用語の言い換え表 | SC-01〜SC-06・SC-08〜SC-11 の配置と文言を定めた（SC-07 は export.md）。内部の用語 16 個の言い換えを定めた | §3・§4 |
 | Store ごとの状態の型と、サービスから受け取る値の型 | 9 つの Store と状態の型。録音中は `RecordingSnapshot` と `RecordingStore`。古い応答は世代番号で捨てる | §5 |
-| 問題の種類の一覧と 3 点の文言 | 28 種の重大度と、3 点の文言（初版）。鍵は `problem.{種類}.{what・safety・action}` | §6 |
+| 問題の種類の一覧と 3 点の文言 | 29 種の重大度と、3 点の文言（初版）。鍵は `problem.{種類}.{what・safety・action}` | §6 |
 | 覆いを出す条件（アプリの状態のどの変化で出すか）と、キーボードの拒否の実装 | 覆いは、シーンが前面で操作中でなくなる通知で、専用のウィンドウを出す。キーボードは、アプリのデリゲートが `.keyboard` の拡張機能だけを拒否する | §7.1・§7.2 |
 | Live Activity の状態の型と更新の頻度。停止の確認の方法（確認か長押しか） | 型は `LockScreenContent`（状態と経過時間）。更新は、状態の変化では直ちに、録音中は累積サンプル数が 30 秒分進むたび（Chunk の確定・保存の成否によらない）、中断中は注入した `Scheduler` で 30 秒ごと。古くなる時刻は最後の更新の 90 秒後。停止は確認のダイアログ | §4.3・§8 |
 | Apple Intelligence の可否を OS に問い合わせる手段（SDK で確かめ、確認日と出典を添える）と、可否の 3 状態への対応づけ | FoundationModels の `SystemLanguageModel.default.availability` を `SummaryModelAvailabilityProviding` の背後で読む（iOS 27.2 SDK の宣言で確認。2026-11-27）。`.available` → 対応、`.unavailable(.deviceNotEligible)` → 非対応、`.unavailable(.appleIntelligenceNotEnabled)`・`.unavailable(.modelNotReady)`・未知の理由 → 無効 | §4.6 |
@@ -993,7 +998,7 @@ UI テストは、差し替えた構成でアプリを起動する（[architectu
 | 文言（§4・§6）が利用者に伝わる | 初版 | オーナーの確認。実機試験で読みにくい文を直す |
 | アプリターゲット（既定の分離が MainActor）での Store と View のビルド | 一時の Package（同じ設定）でだけ確かめた | 画面の実装 |
 | ウィジェット拡張の見た目のコード | 書いていない（ビルドしていない） | 画面の実装の最後 |
-| 2026-11-27・28 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`、§8 の `LiveActivityPresenter` の `staleDate`）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
+| 2026-11-27〜29 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`・`topProblems`、§6 の `severity(of:)` の `exportAudioMissing`、§8 の `LiveActivityPresenter` の `staleDate`）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
 
 ---
 

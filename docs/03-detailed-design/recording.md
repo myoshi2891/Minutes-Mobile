@@ -46,7 +46,8 @@
 import Foundation
 
 /// 同意確認の値（BD-REC-08）。録音の開始はこの値を引数に取る。
-/// 公開の初期化子がないので、作れるのは confirmedByUser(clock:) だけである
+/// 公開の初期化子がないので、作る入口は confirmedByUser(clock:) の 1 つに集まる。ただしこの関数は public なので、
+/// どのモジュールからでも呼べる。呼ぶ場所の制限は型では保証できず、§2 の注記の確かめ方（NS-R-01）で守る
 public struct ConsentConfirmation: Equatable, Sendable {
     /// 確認した時刻。会議の consentConfirmedAt になる（FR-CNS-02）
     public let confirmedAt: Date
@@ -65,6 +66,8 @@ public struct RecordingTuning: Equatable, Sendable {
     public var overrunRecordCapacity = 64
     /// 最初のバッファを待つ上限（ms）
     public var firstBufferTimeoutMs: Int64 = 3000
+    /// 割り込みの開始より先に届いた OS の再開の勧めを、その割り込みの終了とみなす窓（ms。§5.2）
+    public var earlyResumptionWindowMs: Int64 = 2000
     /// 中断通知を予約してから届くまで（秒）
     public var interruptionNoticeDelaySeconds = 60
     /// 割り込みの開始の処理（排出・短い Chunk の確定・空白区間の開設・割り込みの記録の永続化の待機）の上限（ms）
@@ -132,7 +135,7 @@ public struct EventTime: Equatable, Sendable {
 }
 ```
 
-- **`ConsentConfirmation` には公開の初期化子がない。** 値を作れるのは `confirmedByUser(clock:)` だけで、これを呼ぶのは同意確認の画面の Store の 1 か所に限る（[ui.md](ui.md) §4.2）。録音の開始（§3.4）はこの値を引数に取るので、同意確認を通らずに録音を始めるコードは、値を用意できずビルドできない（BD-REC-08、T-06）。呼び出し箇所が 1 つであることは、レビューと `grep` で確かめる（§10 の NS-R-01）。
+- **`ConsentConfirmation` には公開の初期化子がない。** 値を作れるのは `confirmedByUser(clock:)` だけで、これを呼ぶのは同意確認の画面の Store の 1 か所に限る（[ui.md](ui.md) §4.2）。録音の開始（§3.4）はこの値を引数に取るので、**型が保証するのは、「録音の開始には値が要り、値を作る入口は `confirmedByUser(clock:)` の 1 つに名前で集まる」ことまでである**（BD-REC-08、T-06）。`ConsentConfirmation` は Domain の型で、呼ぶ側の `ConsentStore` はアプリのターゲットにあるので、`confirmedByUser` はモジュールの外へ公開するしかなく、ほかのモジュール（ほかの Store・UI テストの差し替え）が同意確認の画面を通らずに呼ぶことを、ビルドでは止められない（呼ぶ側だけが作れる証拠の型を要求する形も、Domain がアプリのターゲットの型を参照できないので取れない）。そのため、呼ぶ場所が `ConsentStore` の 1 か所だけであることは、①レビューと `grep`（入口の名前が 1 つなので、呼び出しを漏れなく数えられる。§10 の NS-R-01）と、②UI テスト（確認しないと録音が始まらない。[ui.md](ui.md) §11.1 の 9・13）で確かめる。
 - `RecordingTuning` の値はすべて設計値（初期値）で、実機試験（TST-DEV-01・02）の結果で見直す。試験では小さい値に差し替える。
 - 入力の形式は実行時に読む。44.1 kHz・48 kHz や 1 チャンネルを仮定しない（基本設計 §3）。範囲の外の値は `InputFormat` を作れず、入力の開始の失敗になる。
 - 経路の種別は、OS のポートの種別を次のとおり写す。機器の名前（`portName`）と識別子（`uid`）は読まない（BD-REC-07）。
@@ -252,7 +255,7 @@ OS の通知は `SystemAudioSession` が `AudioSessionEvent` に写し、`Record
 | --- | --- | --- | --- |
 | `AVAudioSession` の `didBecomeInactive` | 原因が `systemInterruption` | `interruptionBegan(理由)` | `interruptionBegan` |
 | 同上 | 原因が `appDeactivated`（アプリ自身の無効化） | 流さない | — |
-| `AVAudioSession` の `resumptionRecommendation` | `shouldResume` | `resumptionRecommended(shouldResume: true)` | `resumeRequested` |
+| `AVAudioSession` の `resumptionRecommendation` | `shouldResume` | `resumptionRecommended(shouldResume: true)` | `resumptionRecommended(時刻)`（OS の勧め。前面への復帰・利用者の「再開」の `resumeRequested` と区別する。§5.2 の `capturing` の行） |
 | 同上 | `shouldNotResume` | `resumptionRecommended(shouldResume: false)` | `resumeDenied` |
 | `routeChangeNotification` | 理由が `newDeviceAvailable`・`oldDeviceUnavailable`・その他 | `routeChanged(理由)` | `routeChanged` |
 | 同上 | 理由が `noSuitableRouteForCategory`（使える入力がない） | `configurationChanged` | `configurationChanged`（再構築の中で「入力なし」を検出する） |
@@ -839,8 +842,11 @@ public enum RecordingEvent: Equatable, Sendable {
     case firstBufferArrived(Generation)
     case startFailed(Generation, RecordingStartFailure)
     case interruptionBegan(GapReason, EventTime)
-    /// OS の再開の許可・前面への復帰・利用者の「再開」
+    /// 前面への復帰・利用者の「再開」
     case resumeRequested
+    /// OS の再開の勧め（resumptionRecommendation の shouldResume）。録音中（capturing）に届いたものだけを、
+    /// 終了の通知が開始より先に届いた場合として短い間だけ覚える（§5.2）。ほかの段では resumeRequested と同じに扱う
+    case resumptionRecommended(EventTime)
     /// OS が再開を勧めなかった
     case resumeDenied
     case configurationChanged(EventTime)
@@ -892,12 +898,20 @@ public struct RecordingSession: Equatable, Sendable {
     public var generation = Generation()
     /// 割り込みの開始の処理中に届いた再開の要求（処理の完了まで保留する）
     public var resumeRequested = false
+    /// 録音中（capturing・preparing）に届いた OS の再開の勧めの時刻。次の interruptionBegan が
+    /// earlyResumptionWindowMs の内側なら、その割り込みの再開の要求として保留に移す。capturing・preparing を出る遷移で必ず消す
+    public var earlyResumption: EventTime?
+    /// 上の判定の窓（ms）。RecordingService が RecordingTuning.earlyResumptionWindowMs を渡して作る
+    /// （設計値を事象に載せず、reduce を純粋関数のまま保つ。試験では小さい値で作る）
+    public let earlyResumptionWindowMs: Int64
     /// 開いている空白区間の理由
     public var openGap: GapReason?
     /// 入力の開始の途中で届いた事象。開始に成功したら配り直す
     public var deferred: [RecordingEvent] = []
 
-    public init() {}
+    public init(earlyResumptionWindowMs: Int64) {
+        self.earlyResumptionWindowMs = earlyResumptionWindowMs
+    }
 }
 
 public struct RecordingTransition: Equatable, Sendable {
@@ -915,30 +929,33 @@ public struct RecordingTransition: Equatable, Sendable {
 | `idle` | `startRequested` | `preparing`（世代+1） | `beginCapture` |
 | `preparing` | `firstBufferArrived` | `capturing` | `recordStartLatency` → `recordRoute(recording_started)` → 保留した事象を配り直す |
 | `preparing` | `startFailed(分類)` | `idle` | `stopInput` → `deactivateSession` → `discardMeetingIfEmpty` → `reportStartFailure(分類)` |
-| `preparing` | `interruptionBegan`・`configurationChanged`・`mediaServicesReset` | `preparing` | なし（事象を保留する） |
-| `preparing` | `resumeRequested`・`resumeDenied` | `preparing` | なし（保留した `interruptionBegan` があれば、その後ろに届いた順で保留する。なければ捨てる）。開始に成功した直後に、保留した割り込みの後に配り直すので、`interrupted_draining` の行で再開の要求として保留され（または `resumeDenied` で取り消され）、割り込みの後に再開できる |
+| `preparing` | `interruptionBegan(理由, 時刻)` | `interrupted_draining`（世代+1。保留した事象を捨てる） | `scheduleNotice` → `stopInput` → `drainAndFlush` → `sealPartialChunk` → `openGap(理由, 時刻)` → `post(drainCompleted)`。**最初のバッファを待たない**（保留すると、最初のバッファの時間切れ（`startFailed`）で `discardMeetingIfEmpty` が会議を消してしまうため）。世代が進むので、遅れて届いた `firstBufferArrived`・`startFailed`（時間切れを含む）は拒否される。`stopInput` は、`preparing` の `stopRequested` の行と同じく、開く呼び出しが戻っていなくても §5.4 の②〜④を行う。排出するサンプルがなければ `drainAndFlush`・`sealPartialChunk` は何もせず、空白区間は位置 0 に開く。以後は `capturing` からの割り込みと同じで、`interrupted_waiting` で再開を待ち、`restart`（最初のバッファを前提にしない）で `capturing` へ進む。`earlyResumption` が窓の内側なら `resumeRequested` を真にする（`capturing` の行と同じ）。開始の遅れ（`recordStartLatency`）と `recording_started` の経路は記録しない（再開の `resumed` の経路が最初の経路の記録になる） |
+| `preparing` | `configurationChanged`・`mediaServicesReset` | `preparing` | なし（事象を保留する） |
+| `preparing` | `resumptionRecommended(時刻)` | `preparing` | なし（`earlyResumption` に時刻を覚える。`capturing` の行と同じ） |
+| `preparing` | `resumeRequested`・`resumeDenied` | `preparing` | なし（捨てる。割り込みは保留せずに上の行で `interrupted_draining` へ進むので、その後ろに並べる割り込みがない） |
 | `preparing` | `stopRequested(理由)` | `stopping`（世代+1。保留した事象を捨てる） | `stopInput` → `deactivateSession` → `discardMeetingIfEmpty` → `post(stopCompleted)`。開始の取り消し（基本設計 §4 の「`preparing` 中の停止要求」）で、停止の並びにも会議の `stop_requested` にも進まず、停止理由を記録しない。`stopInput` の前に、その世代の閉鎖の印（§5.4 の①）を**必ず**立てる（開く呼び出しが戻ったかによらない）。組み立て中の音声（印の前に受け付けたサンプル）も確定せずに捨てるので、その世代のサンプルは Chunk に入らず、会議は音声のないものとして削除される。開く呼び出しが戻っていなければ、`stopInput` は戻るのを待たずに §5.4 の②〜④を行い、後で戻った入力・セッションを閉じる。世代が進むので、遅れて届いた `firstBufferArrived`・`startFailed` は拒否されて `capturing` へ進まない。`stopCompleted` まで `startRequested` を受け付けず、その後の新しい開始の入力を開く呼び出しも、§5.4 の②の入力の制御の直列キューに並ぶので、遅れて戻った呼び出しの停止と取り外しより先には実行されない |
-| `capturing` | `interruptionBegan(理由, 時刻)` | `interrupted_draining`（世代+1） | `scheduleNotice` → `stopInput` → `drainAndFlush` → `sealPartialChunk` → `openGap(理由, 時刻)` → `post(drainCompleted)` |
-| `capturing` | `configurationChanged(時刻)` | `rebuilding_draining`（世代+1） | `stopInput` → `drainAndFlush` → `openGap(route_change, 時刻)` → `post(drainCompleted)` |
-| `capturing` | `mediaServicesReset(時刻)` | `rebuilding_draining`（世代+1） | `stopInput` → `drainAndFlush` → `openGap(media_reset, 時刻)` → `post(drainCompleted)` |
+| `capturing` | `interruptionBegan(理由, 時刻)` | `interrupted_draining`（世代+1） | `scheduleNotice` → `stopInput` → `drainAndFlush` → `sealPartialChunk` → `openGap(理由, 時刻)` → `post(drainCompleted)`。`earlyResumption` があり、割り込みの時刻 − その時刻が `earlyResumptionWindowMs` 以内なら、`resumeRequested` を真にして入る（終了の通知が開始より先に届いた順序。排出の後の `drainCompleted` は保留ありの行で `interrupted_resuming` へ進む。基本設計 §13 の「終了が先に届く」）。窓の外なら捨てる。どちらでも `earlyResumption` を消す |
+| `capturing` | `resumptionRecommended(時刻)` | `capturing` | なし（`earlyResumption` に時刻を覚える。同じ通知が続けて届けば新しい時刻で上書きする）。前面への復帰・利用者の「再開」（`resumeRequested`）は、これまでどおり受け付けない（覚えると、録音中に前面へ戻っただけで、後の割り込みが自動で再開してしまう） |
+| `capturing` | `configurationChanged(時刻)` | `rebuilding_draining`（世代+1） | `scheduleNotice` → `stopInput` → `drainAndFlush` → `openGap(route_change, 時刻)` → `post(drainCompleted)` |
+| `capturing` | `mediaServicesReset(時刻)` | `rebuilding_draining`（世代+1） | `scheduleNotice` → `stopInput` → `drainAndFlush` → `openGap(media_reset, 時刻)` → `post(drainCompleted)` |
 | `capturing` | `routeChanged(理由)` | `capturing` | `recordRoute(理由)` |
 | `capturing` | `stopRequested(理由)` | `stopping`（世代+1） | 停止の並び（下） |
 | `interrupted_draining` | `drainCompleted`（再開の要求が保留されていない） | `interrupted_waiting` | なし |
 | `interrupted_draining` | `drainCompleted`（再開の要求が保留されている） | `interrupted_resuming`（世代+1） | `restart` |
-| `interrupted_draining` | `resumeRequested` | `interrupted_draining` | なし（再開の要求を保留する） |
+| `interrupted_draining` | `resumeRequested`・`resumptionRecommended` | `interrupted_draining` | なし（再開の要求を保留する） |
 | `interrupted_draining` | `resumeDenied` | `interrupted_draining`（保留した再開の要求を取り消す: `resumeRequested` を偽にする） | `report(interruptedNotResumed)`（取り消した後の `drainCompleted` は、保留のない行で `interrupted_waiting` へ進み、`restart` しない） |
 | `interrupted_waiting` | `resumeDenied` | 変わらない | `report(interruptedNotResumed)` |
 | `interrupted_draining`・`interrupted_waiting` | `configurationChanged`・`mediaServicesReset`・`routeChanged` | 変わらない | なし（再開のときに形式とセッションを読み直す） |
 | `interrupted_draining`・`interrupted_waiting` | `stopRequested(理由)` | `stopping`（世代+1） | 停止の並び |
-| `interrupted_waiting` | `resumeRequested` | `interrupted_resuming`（世代+1） | `restart` |
+| `interrupted_waiting` | `resumeRequested`・`resumptionRecommended` | `interrupted_resuming`（世代+1） | `restart` |
 | `interrupted_resuming` | `restartSucceeded` | `capturing` | `recordRoute(resumed)` → 保留した事象を配り直す |
 | `interrupted_resuming` | `restartFailed(段)` | `interrupted_waiting` | `abortRestart(通知の予約: 段が close_gap のときだけ)` → `report(interruptedNotResumed)` |
 | `rebuilding_draining` | `drainCompleted` | `rebuilding_restarting`（世代+1） | `restart` |
-| `rebuilding_draining` | `interruptionBegan` | `interrupted_draining`（世代+1） | `scheduleNotice` → `stopInput` → `drainAndFlush` → `sealPartialChunk` → `post(drainCompleted)`（空白区間は再構築の理由のまま） |
+| `rebuilding_draining` | `interruptionBegan` | `interrupted_draining`（世代+1） | `scheduleNotice`（再構築の始まりの予約を同じ識別子で置き換える。§7。二重に予約しない） → `stopInput` → `drainAndFlush` → `sealPartialChunk` → `post(drainCompleted)`（空白区間は再構築の理由のまま） |
 | `rebuilding_draining` | `configurationChanged`・`mediaServicesReset`・`routeChanged` | `rebuilding_draining` | なし |
 | `rebuilding_draining` | `stopRequested(理由)` | `stopping`（世代+1） | 停止の並び |
 | `rebuilding_restarting` | `restartSucceeded` | `capturing` | `recordRoute(configuration_changed または media_reset)` → 保留した事象を配り直す |
-| `rebuilding_restarting` | `restartFailed(段)` | `interrupted_waiting` | `abortRestart(通知の予約: 行う)` → `report(rebuildFailed)` |
+| `rebuilding_restarting` | `restartFailed(段)` | `interrupted_waiting` | `abortRestart(通知の予約: 段が close_gap のときだけ)` → `report(rebuildFailed)`（予約は再構築の始まりで済んでいる） |
 | `interrupted_resuming`・`rebuilding_restarting` | `noInputFound` | `stopping`（世代+1） | `report(inputLost)` → 停止の並び（理由 `no_input`） |
 | `interrupted_resuming`・`rebuilding_restarting` | `interruptionBegan`・`configurationChanged`・`mediaServicesReset` | 変わらない | なし（事象を保留する） |
 | `interrupted_resuming`・`rebuilding_restarting` | `stopRequested(理由)` | `stopping`（世代+1） | 停止の並び |
@@ -946,7 +963,9 @@ public struct RecordingTransition: Equatable, Sendable {
 
 **停止の並び:** `stopInput` → `drainAndFlush` → `discardHeldSamples` → `sealPartialChunk` → `closeGapUnresumed` → `submitMeetingStop(理由)` → `post(stopCompleted)`。受け付ける理由は `manual`・`disk_full`・`write_failed`・`no_input` の 4 つで（`write_failed` の並びは `disk_full` と同じ。違うのは記録する理由と利用者への文言だけ）、`terminated`・`interruption_unresumed` は起動時の復旧だけが使う（[storage.md](storage.md) §9）。`submitMeetingStop` は会議の状態遷移（[architecture.md](architecture.md) §5）へ事象 `stopRequested` を渡し、そこで停止理由の記録・中断通知の取り消し・セッションの無効化が指示される。**中断通知の取り消しは、どの段から停止しても必ず通る。**
 
-表の行は 48 通り（段 × 事象の種類）で、テストはこの表を配列で持ち、全部の段 × 全部の事象を回す（§11.1）。
+`earlyResumption` は、`capturing`・`preparing` を出るすべての遷移（割り込み・再構築・停止）で消す（古い勧めが、後の別の割り込みに効かない）。
+
+表の行は 52 通り（段 × 事象の種類。9 つの段 × 16 種類の事象）で、テストはこの表を配列で持ち、全部の段 × 全部の事象を回す（§11.1）。
 
 ```swift
     private static func capturing(_ session: RecordingSession, _ event: RecordingEvent) -> RecordingTransition? {
@@ -956,9 +975,18 @@ public struct RecordingTransition: Equatable, Sendable {
             let generation = next.generation.advance()
             next.phase = .interruptedDraining
             next.openGap = reason
-            next.resumeRequested = false
+            // 終了の通知（OS の再開の勧め）が開始より先に、窓の内側で届いていれば、この割り込みの再開の要求として保留する
+            let early = session.earlyResumption.map {
+                time.monotonic.milliseconds(since: $0.monotonic) <= session.earlyResumptionWindowMs
+            } ?? false
+            next.resumeRequested = early
+            next.earlyResumption = nil
             let drain: [RecordingEffect] = [.scheduleNotice, .stopInput, .drainAndFlush, .sealPartialChunk]
             return RecordingTransition(next: next, effects: drain + [.openGap(reason, time), .post(.drainCompleted(generation))])
+        case let .resumptionRecommended(time):
+            var next = session
+            next.earlyResumption = time
+            return RecordingTransition(next: next, effects: [])
         case let .configurationChanged(time):
             return beginRebuild(session, reason: .routeChange, time: time)
         case let .mediaServicesReset(time):
@@ -980,6 +1008,7 @@ public struct RecordingTransition: Equatable, Sendable {
         let generation = next.generation.advance()
         next.phase = .stopping
         next.resumeRequested = false
+        next.earlyResumption = nil
         let drain: [RecordingEffect] = [.stopInput, .drainAndFlush, .discardHeldSamples, .sealPartialChunk]
         let finish: [RecordingEffect] = [.closeGapUnresumed, .submitMeetingStop(reason), .post(.stopCompleted(generation))]
         return RecordingTransition(next: next, effects: drain + finish)
@@ -995,7 +1024,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | 状態は、事象を受け取った時点で変える（副作用の完了を待たない） | 停止の要求を保留しない。画面はすぐ「停止処理中」になる（基本設計 §5.1 の利用者の停止） |
 | 副作用は足した順に実行し、並行して実行しない | 排出・確定・空白区間の開設が終わる前に、再開や停止の処理が録音パイプラインに触れない |
 | 副作用の完了は、世代を持つ事象として届ける | 停止や次の再構築を始めた後に届いた古い完了を、新しい処理の完了として扱わない（TST-GEN-05） |
-| 入力の開始の途中（`preparing`・`interrupted_resuming`・`rebuilding_restarting`）に届いた割り込み・構成の変更は保留し、開始に成功した直後に配り直す | 開始に成功した時点で入力がすでに止まっている場合に、気づかないまま `capturing` に居続けない |
+| 入力の開始の途中に届いた構成の変更（`preparing`・`interrupted_resuming`・`rebuilding_restarting`）と割り込み（`interrupted_resuming`・`rebuilding_restarting`）は保留し、開始に成功した直後に配り直す。`preparing` の割り込みだけは保留せず、すぐに `interrupted_draining` へ進む（§5.2。最初のバッファの時間切れで会議を消さない） | 開始に成功した時点で入力がすでに止まっている場合に、気づかないまま `capturing` に居続けない |
 
 | 副作用 | 実行すること | 失敗したとき |
 | --- | --- | --- |
@@ -1013,7 +1042,8 @@ public struct RecordingTransition: Equatable, Sendable {
 | `report(問題)`・`reportStartFailure(分類)` | 画面へ問題を渡し、ログと計測値に記録する（[architecture.md](architecture.md) §8.2） | — |
 
 - **保持するサンプルの上限は 10 秒分（160,000 サンプル）とする。** 超えた場合は、段 `close_gap` の失敗として扱う。
-- `restart` の④が失敗した場合、③で通知を取り消し済みなので、`abortRestart` が同じ内容で予約し直す。①〜③で失敗した場合は予約が残っているので、予約し直さない（基本設計 §5.1）。再構築の失敗では、通知をまだ予約していないので、常に予約する。
+- `restart` の④が失敗した場合、③で通知を取り消し済みなので、`abortRestart` が同じ内容で予約し直す。①〜③で失敗した場合は予約が残っているので、予約し直さない（基本設計 §5.1）。再構築も同じである: `configurationChanged`・`mediaServicesReset` の遷移が `stopInput` の前に `scheduleNotice` で予約し、作り直しに成功すれば `restart` の③が取り消す。作り直しに失敗した場合の予約し直しは、割り込みの再開と同じく段が `close_gap` のときだけである（入力を止めている間にアプリが止められても、中断通知が届く）。
+- 予約は同じ識別子（§7。`recording-interruption`）で置き換えるので、再構築の途中の割り込み（`rebuilding_draining` の `interruptionBegan`）で予約し直しても、通知は 1 つのままである。
 - 再開（`restart`）は、利用者が開始した同じ会議に限る。新しい会議を作る経路を持たない。
 
 ### 5.4 待機の時間の上限・入力の閉鎖・割り込みの記録（基本設計 §5.1）
@@ -1152,7 +1182,7 @@ public struct RecordingTransition: Equatable, Sendable {
 
 | 観点 | 設計 | 要件・脅威 |
 | --- | --- | --- |
-| 同意のない録音 | 開始は `ConsentConfirmation` を引数に取り、その値は同意確認の画面でしか作れない（§2） | SEC-PRV-02、T-06 |
+| 同意のない録音 | 開始は `ConsentConfirmation` を引数に取り、値を作る入口は `confirmedByUser` の 1 つだけ。呼ぶ場所が同意確認の画面の 1 か所であることは、レビューと `grep`・UI テストで確かめる（型では保証しない。§2） | SEC-PRV-02、T-06 |
 | マイクを開く範囲 | 有効化は `beginCapture` と `restart` だけ。開始の失敗・再開の失敗・停止のすべての行で、入力の停止と無効化が指示される（§5.2） | SEC-PRV-02 |
 | 録音中であることの明示 | スナップショットの状態を画面と Live Activity に出す（§9）。中断は通知で知らせる（§7） | SEC-PRV-02、NFR-UX-03 |
 | ロック画面に出る文 | 通知の文言は固定で、差し込む値を持たない（§7） | SEC-PLT-07、T-04 |
@@ -1191,7 +1221,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | 5 | リングバッファの順序 | 未処理の音声が残る間に 2 回あふれさせ、あふれの記録が音声の間の正しい位置に出ること。連続するあふれが 1 組になること | NFR-PRF-01 |
 | 6 | 記録列の満杯 | 記録列が満杯の間、空きがあっても受け付けずに数え続けること | NFR-PRF-01 |
 | 7 | 折り返しと通過帯域 | 48 kHz・44.1 kHz の 12 kHz 正弦波で、4 kHz の成分が −40 dB 以下。1 kHz・3 kHz の振幅が ±0.5 dB 以内。取り出しの大きさを変えても結果が同じ | TST-AUD-02 |
-| 8 | 遷移の表の網羅 | 9 つの段 × 15 種類の事象。表の 48 通りだけが許されること | TST-INT-01〜05、TST-GEN-06 |
+| 8 | 遷移の表の網羅 | 9 つの段 × 16 種類の事象。表の 52 通りだけが許されること。`preparing` で割り込みを受けると最初のバッファを待たずに `interrupted_draining` へ進み、遅れた時間切れ（`startFailed`）が拒否されて会議が消えないこと。再開の勧めが開始より先に届く順序（窓の内側）で、排出の後に `interrupted_resuming` へ進むこと。再開の直後に重複した勧めが届き、窓の内側で次の割り込みが来た場合に、再開を試みて失敗すれば `interrupted_waiting` へ進むこと。窓の外の古い勧め・前面への復帰（`resumeRequested`）の後の割り込みが自動で再開しないこと。再構築の遷移が `stopInput` より前に `scheduleNotice` を指示し、成功で取り消されること | TST-INT-01〜05、TST-GEN-06 |
 | 9 | 古い世代 | 世代の合わない完了が、どの段でも拒否されること。入力の閉鎖の手続きの①の後に、閉鎖した世代のリングバッファへ書いたサンプル（印を立てる前に印を読んだ tap の書き込みを模す）が、Chunk に入らずに捨てられること | TST-GEN-05 |
 | 10 | 割り込みの開始の並び | 通知の予約が先頭、空白区間の開設が短い Chunk の確定の後にあること。排出の途中で届いた再開の要求が保留され、排出の完了で再開が始まること。保留の後に `resumeDenied` が届くと保留が取り消され、`interruptedNotResumed` が報告され、排出の完了で `restart` せずに `interrupted_waiting` へ進むこと | TST-INT-01 |
 | 11 | 再開の失敗 | 4 つの段のそれぞれで失敗させ、入力の停止・保持分の破棄・無効化が指示されること。通知の予約し直しが `close_gap` のときだけであること | TST-INT-02 |
@@ -1224,13 +1254,13 @@ public struct RecordingTransition: Equatable, Sendable {
 | ビルド | 本書のコード片（§2〜§5）を一時の Package に置き、Swift 6.4.2・Swift 6 言語モード・警告をエラーとして扱う設定でビルドできた |
 | アプリ側のコード | `SystemAudioSession`（§3.3）を、既定の分離を MainActor にした設定で、iOS 27.2 SDK に対してビルドできた（`xcodebuild` の `generic/platform=iOS`） |
 | テスト | 15 件が通った（WAV・Chunk の境界・VAD の 3 件、遷移の表・世代・副作用の並びの 6 件、リングバッファの 2 件、変換の 3 件、待ち合わせの差し替えの 1 件ほか） |
-| 遷移の表 | 9 段 × 15 種類の事象のうち、許されるのは 45 通りで、当時の §5.2 の表と一致した（その後の改訂で表は 48 通りになった。改訂後の表ではテストしていない） |
+| 遷移の表 | 9 段 × 15 種類の事象のうち、許されるのは 45 通りで、当時の §5.2 の表と一致した（その後の改訂で表は 52 通り（16 種類の事象）になった。改訂後の表ではテストしていない） |
 | リングバッファ | 容量 8,000 フレームで、6,000 を書いた後に 3,000 と 2,500 を続けて落とし、64 を読んでから 50 を書き、4,000 を落とした。読み手には「6,000 フレーム → あふれ 5,500 → 50 フレーム」の順で届き、末尾のあふれ 4,000 は入力の停止後に読めた |
 | 変換（Mac 上の `AVAudioConverter`） | 48 kHz・44.1 kHz の 12 kHz 正弦波（振幅 0.5）で、出力の 4 kHz の成分は Int16 の量子化で 0 になった（−40 dB の基準を満たす）。1 kHz・3 kHz の振幅の差は ±0.001 dB 以内。2 秒の入力から、ちょうど 32,000 サンプルが出た |
 
 **設計・実装時の注意点:**
 
-- 遷移の試験は、通知の順序が入れ替わった場合（終了が先に届く、同じ通知が 2 回届く）を含める。2 回目の通知は、表にない組み合わせとして拒否される。
+- 遷移の試験は、通知の順序が入れ替わった場合（終了が先に届く、同じ通知が 2 回届く）を含める。2 回目の通知は、表にない組み合わせとして拒否される。ただし OS の再開の勧め（`resumptionRecommended`）は、`capturing` でも受け付けて時刻を覚える（§5.2。終了が先に届く順序を拾うため）。再開の直後に重複して届いた勧めの後、窓（`earlyResumptionWindowMs`）の内側で次の割り込みが来ると、排出の後に自動で再開を試み（`interrupted_resuming`）、割り込みが続いていて失敗すれば `interrupted_waiting` へ進んで中断を知らせる（窓を短くして、この誤った試みを抑える。窓の外なら覚えた勧めは捨てられる）。
 - 変換の測定は Mac 上の結果である。実機の変換器でも同じ試験を通す（TST-AUD-02 はシミュレータと実機の両方で実行する）。
 - リングバッファの試験は 1 本のスレッドで順序を確かめるものである。書き手と読み手が同時に動く場合の正しさは、原子操作の順序づけ（§4.1）と実機の長時間録音（TST-DEV-01 ③。記録のない欠落がないこと）で確かめる。
 
@@ -1295,7 +1325,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | --- | --- | --- |
 | リングバッファの実装（原子操作の方法）と、取り出しを起こす合図の方式。あふれの記録列の容量と、記録列自体があふれた場合の扱い | `Synchronization.Atomic` のカウンタで、書き手と読み手が自分の側だけを進める。合図は周期 100 ms（architecture.md §7.2）。記録列は 64 組で、満杯の間は音声も受け付けずに数え続ける | §4.1 |
 | 変換器の設定値、モノラル化の方法、入力形式が変わるときの吐き出しの手順 | 品質は最大・方式は Mastering。モノラル化は取り出しの段で全チャンネルの平均。形式が変わるときは、排出 → 吐き出し → 作り直しの順で、吐き出した変換器は使わない | §4.3 |
-| 状態遷移の表（状態 × 事象 × 副作用）の全件 | 9 つの段 × 15 種類の事象のうち 48 通りを許す。副作用は 19 種類 | §5 |
+| 状態遷移の表（状態 × 事象 × 副作用）の全件 | 9 つの段 × 16 種類の事象のうち 52 通りを許す。副作用は 19 種類 | §5 |
 | 空白区間の理由の一覧（割り込みの理由、`overrun`、`route_change`、`media_reset`） | 6 つ（`interruption`・`built_in_mic_muted`・`route_disconnected`・`overrun`・`route_change`・`media_reset`） | §6 |
 | 中断通知の文言と予約までの時間 | 題名「録音が中断しています」、本文「アプリを開くと再開を試みます。」、60 秒。差し込む値は持たない | §7 |
 | 割り込みの開始の処理（停止要求がない場合を含む）・再構築の④（作り直しと入力の開始の呼び出し）・再構築の途中に届いた停止の待機・割り込みの終了の①〜④の呼び出しの待機・停止の経路で空白区間を閉じる処理の待機・割り込みの終了の②の後で④の前に届いた停止での末尾の Chunk の確定の待機の時間の上限（§5.1） | 順に 5 秒・3 秒・5 秒・3 秒（1 つごと）・5 秒・5 秒。`RecordingTuning` の値で、注入した `Scheduler` で測る | §2・§5.4 |
@@ -1311,6 +1341,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | 事項 | 状態 | 確かめる時期・方法 |
 | --- | --- | --- |
 | iOS 27 の 2 つの通知（無効化・再開の勧め）が、着信・Siri・アラームのそれぞれで届く順序と内容 | SDK の宣言を読み、ビルドできることだけを確かめた。実機では受け取っていない | TST-DEV-02。届かない場合に備え、前面への復帰でも再開を試みる |
+| 割り込みの開始より先に届いた再開の勧めを、その割り込みの終了とみなす窓（`earlyResumptionWindowMs`。初期値 2 秒） | 設計値（実測していない）。終了が先に届く順序が実機で起こるか、起こるならその間隔も分かっていない | TST-DEV-02 で、届いた通知の順序と間隔を記録して見直す |
 | 無効化の原因が「アプリ自身」のときに、割り込みとして扱わなくてよい | SDK の列挙の説明による | TST-DEV-02（停止の後に割り込みの記録が増えないこと） |
 | 実機の `AVAudioConverter` の変換品質 | Mac 上でだけ測った | TST-AUD-02 を実機でも実行する。満たさなければ FIR を移植する（BD-REC-03） |
 | リングバッファ 5 秒分・合図 100 ms で、あふれが起きない | 確かめていない | TST-DEV-01（あふれの回数を記録する） |
@@ -1319,7 +1350,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | 簡易 VAD の数値（−60 dBFS・0.15・200 ms・100 ms） | 本書で定めた設計値。Minutes P1 の実装とは照合していない（参照元のリポジトリが手元にない） | 文字起こしの結果と突き合わせて見直す。P2 で FR-STT-10 に使う前に再確認する |
 | category `record`・mode `default` が会議の録音に最適 | 基本設計 §11 のまま | 実機で比較して記録する |
 | `activate()`・`deactivate(options:)`（iOS 27 の非同期の API）の所要時間 | 確かめていない | 計測値（開始までの時間）で見る |
-| 2026-11-27・28 に変えたコード片（§2 の `RecordingTuning`、§3 の `AudioInput`、§4.2 の `EngineAudioInput`、§4.5 の `WAVHeader.validate`）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 録音の実装の最初に確かめる |
+| 2026-11-27〜29 に変えたコード片（§2 の `RecordingTuning`・`ConsentConfirmation` の注記、§3 の `AudioInput`、§4.2 の `EngineAudioInput`、§4.5 の `WAVHeader.validate`、§5.1 の `RecordingEvent.resumptionRecommended`・`RecordingSession.earlyResumption`、§5.2 の `capturing`）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 録音の実装の最初に確かめる |
 | §5.4 の待機の時間の上限（5 秒・3 秒・2 秒）が妥当 | 設計値 | TST-DEV-01・02 の結果で見直す |
 | 戻っていない入力の開始の呼び出しの外から、入力を止めて閉じたことを確かめられる（§5.4 の②・③） | OS の実装による。確かめていない | 録音の実装（Mac）と TST-DEV-02 |
 
