@@ -48,7 +48,7 @@
 | 項目 | 設計 |
 | --- | --- |
 | ルート | `NavigationStack`。最初の画面は会議一覧（SC-02）。初回説明（SC-01）・同意確認（SC-03）・権限の案内（SC-09）・復旧の報告（SC-10）・設定（SC-08）・書き出し（SC-07）はシートで出す |
-| 録音中（SC-04） | 全画面で重ねて出す（`fullScreenCover`）。下へ引いて閉じられない。「一覧へ」で閉じても録音は続き、一覧の上端に「録音中 0:00」の帯を常に出す（タップで SC-04 へ戻る） |
+| 録音中（SC-04） | 全画面で重ねて出す（`fullScreenCover`）。下へ引いて閉じられない。「一覧へ」で閉じても録音は続き、一覧の上端に録音の状態の帯を常に出す（タップで SC-04 へ戻る）。帯の状態は `RecordingSnapshot.state` から作り、SC-04 の状態と同じ文言にする（「録音中 0:00」「中断中 0:00」など。§4.3）。**中断中は「録音中」と出さない:** 色とアイコンを変えて「中断中」と止まった経過時間を出し、通知が届かない・許可されていない場合も、一覧の帯で中断に気づけるようにする |
 | 起動の順序 | ①起動の画面（アプリ名だけ）→ ②起動時の復旧（[storage.md](storage.md) §9）→ ③初回なら SC-01 → ④復旧した会議があれば SC-10 → ⑤SC-02。復旧が終わるまで、録音の開始を出さない（[architecture.md](architecture.md) §10.1） |
 | 保護データを読めない間 | 起動の画面のまま「iPhone のロックを解除すると使えます」を出す（[storage.md](storage.md) §3.5） |
 | 覆い（SC-11） | どの画面の上にも、専用のウィンドウで出す（§7.1） |
@@ -154,7 +154,7 @@
 
 | 要素 | 内容 |
 | --- | --- |
-| 上端の帯 | 録音中だけ「録音中 0:00」（タップで SC-04 へ） |
+| 上端の帯 | 録音の会議があるときだけ出す（タップで SC-04 へ）。状態は `RecordingSnapshot.state` の文言（SC-04 の 2 と同じ）と経過時間: 録音中は「録音中 0:00」、中断中は「中断中 0:00」（色とアイコンを変え、「録音中」と出さない）、そのほか「入力を切り替え中」「準備中」「停止処理中」 |
 | 行 | タイトル、開始日時、長さ、状態（`MeetingListStatus`: 「録音中」「確定待ち」「文字起こし待ち」「文字起こし中」「完了」）、印（「一部欠落」「読み込めません」） |
 | 並び | 開始日時の新しい順。`LazyVStack` で遅延読み込みにする（NFR-PRF-04） |
 | 行の操作 | タップで詳細へ。スワイプで「削除」（確認のダイアログ: 「この会議を削除しますか。録音と文字起こしは元に戻せません」・「削除する」・「やめる」）。録音中の会議は削除できない |
@@ -218,6 +218,8 @@
 | `hashMismatches` | 「録音データ N 件が、保存時と内容が一致しません」 |
 | `unsavedInMemory` | 「まだ保存できていない録音が N 件あります。アプリが終了すると失われます」 |
 | `lostUnsaved` | 「保存できないまま失われた録音が N 件あります」 |
+| `sealingInProgress` | 「保存の途中の録音が N 件あります。保存が終わってから確認し直します」 |
+| `unknownLengthLosses` | 「長さの分からない欠けた部分が N か所あります（録音の中断の処理中にアプリが終了したため）」 |
 
 例外確定の確認のダイアログ: 「欠けた部分は元に戻せません。欠けた部分（合計 約 N 分）を除いて確定しますか」・「確定する」・「やめる」。未保存の録音があるときは、「まだ保存できていない N 件は破棄されます」を加える。
 
@@ -742,6 +744,8 @@ nonisolated struct LiveActivityPresenter: RecordingStatusPresenting {
 
     private let clock: any WallClock
     private let generation = PresenterGeneration()
+    /// 更新を出した順に 1 つずつ行う（start・end の世代とは別に持つ）
+    private let updates = UpdateChain()
 
     init(clock: any WallClock) {
         self.clock = clock
@@ -772,9 +776,12 @@ nonisolated struct LiveActivityPresenter: RecordingStatusPresenting {
     }
 
     func update(_ content: LockScreenContent) async {
-        for activity in Activity<RecordingActivityAttributes>.activities {
-            // 表示中の値を渡し、同じ内容の更新（30 秒ごとの更新）では時間表示の起点を変えない
-            await activity.update(makeContent(content, previous: activity.content.state))
+        // 前の update の完了を待ってから OS へ渡す。遅れて終わった古い更新が、後から出した更新を上書きしない
+        await updates.enqueue {
+            for activity in Activity<RecordingActivityAttributes>.activities {
+                // 表示中の値を渡し、同じ内容の更新（30 秒ごとの更新）では時間表示の起点を変えない
+                await activity.update(makeContent(content, previous: activity.content.state))
+            }
         }
     }
 
@@ -810,6 +817,24 @@ nonisolated struct LiveActivityPresenter: RecordingStatusPresenting {
         return ActivityContent(state: state, staleDate: clock.now().addingTimeInterval(Self.staleAfterSeconds))
     }
 }
+
+/// 処理を出した順に 1 つずつ実行する（前の処理の完了を待ってから次を始める）。Live Activity の更新の順序を守る
+nonisolated final class UpdateChain: Sendable {
+    private let last = Mutex<Task<Void, Never>?>(nil)
+
+    func enqueue(_ operation: @escaping @Sendable () async -> Void) async {
+        // 前の処理と次の処理の付け替えを 1 つの排他の中で行う（出した順と実行の順を一致させる）
+        let task = last.withLock { previous in
+            let next = Task { [previous] in
+                await previous?.value
+                await operation()
+            }
+            previous = next
+            return next
+        }
+        await task.value
+    }
+}
 ```
 
 | 項目 | 設計 |
@@ -817,6 +842,7 @@ nonisolated struct LiveActivityPresenter: RecordingStatusPresenting {
 | 状態の型（申し送り） | `LockScreenContent`: 状態（`recording`・`interrupted`）と経過時間（秒）だけ。**文字列の欄がない**ので、会議タイトル・本文を渡せない（SEC-PLT-07） |
 | Live Activity の値 | `RecordingActivityAttributes.ContentState`: 状態、止まった経過時間、OS の時間表示の起点の時刻（録音中だけ）。固定の属性は持たない |
 | 始める・終える | 録音の状態が `capturing` になったら `start`、`idle`・`stopping` になったら `end`。Push は使わない（`pushType` は `nil`） |
+| 更新の順序 | `update` は、出した順に OS へ渡す。**更新を直列にする:** `UpdateChain` が、前の `update` の完了（`Activity.update` の `await` が戻る）を待ってから次の更新を始める。番号を振って古い更新を捨てる方式は使わない（送る前の古い更新は捨てられても、送っている途中の古い更新が後から出した更新の後に OS に届くことは防げないため）。この順序は `start`・`end` の世代番号（`PresenterGeneration`）とは別に持ち、更新で世代番号を進めない |
 | 古い `start` の扱い | `start` と `end` は呼ぶたびに世代番号（`PresenterGeneration`）を進める。`start` は、前の表示を終わらせる `await` の後と `Activity.request` の後に、自分の番号がまだ最新かを確かめる。`await` の間に `end`（録音の停止）か新しい `start` が来ていれば、表示を作らない（作った後なら自分で終わらせる）。停止の後に古い `start` が表示を残さない |
 | 更新の頻度（申し送り） | 契機は録音パイプラインが届けるスナップショット（`RecordingSnapshot`。§5.2）である。**状態が変わったとき**（録音中 ↔ 中断中）は直ちに更新する。録音中は、**累積サンプル数が前回の更新から 30 秒分（480,000 サンプル。初期値）進むたび**に更新し、時間表示の起点をスナップショットの値に合わせ直す。**Chunk の確定・保存の成否によらない**（保存が遅れている・失敗している段階 3 でも、録音が続いていれば更新する）。取り出しが起きない状態（中断中など）では、アプリが動ける間、注入した `Scheduler` で 30 秒ごとに同じ内容を更新し、古くなる時刻だけを延ばす（タイマーの値から経過時間を作らない。INV-08）。更新は保存の actor の I/O を待たない |
 | 古くなる時刻 | 開始と更新のたびに、`staleDate` を最後の更新の 90 秒後にする（`staleAfterSeconds`。初期値で、TST-DEV-12 で見直す）。中断中の静止した表示にも付ける。アプリが更新できない場合（サスペンド・終了・クラッシュ）にだけ古くなる |
