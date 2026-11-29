@@ -1188,6 +1188,14 @@ class Checker:
             for number, label, destination in reference_definitions(text, set(quoted), definition_lines):
                 definitions.setdefault(reference_label(label), destination)
             rows = {number for _, block in tables(text) for number, _ in block}
+            # 引用の中の表の行も 1 行で終わる（「> | [a | b |」「> | c](x.md) | d |」を 1 つのリンクとして読まない）。
+            # 引用の印を除いた本文から表を探す（引用でない行・フェンスとコメントの中・引用の中のフェンスは表を区切る）
+            hidden = commented_lines(text)
+            stripped: List[Tuple[int, str]] = []
+            for number, line, inside, _ in fenced_lines(text):
+                marker = None if inside or number in hidden or number in quoted else QUOTE_PREFIX.match(line)
+                stripped.append((number, line[marker.end():] if marker else ""))
+            rows |= {number for _, block in find_tables(stripped) for number, _ in block}
             # 確かめる行（行番号, 本文, 前の行と同じ段落の続きか）。先に集め、リンクのタイトルを同じ段落の続きの行から読めるようにする
             entries: List[Tuple[int, str, bool]] = []
             previous = 0  # 前の行の番号

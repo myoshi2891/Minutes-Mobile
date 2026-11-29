@@ -54,6 +54,10 @@ def target_text(value: Decimal) -> str:
     return (text.rstrip("0").rstrip(".") if "." in text else text) or "0"
 
 
+# Sources の下で数えないターゲット（テストだけが使う差し替えの部品。dev-environment.md §4.4）
+TEST_SUPPORT = "MinutesTestSupport"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Package のカバレッジの集計")
     parser.add_argument("report", type=Path)
@@ -85,6 +89,9 @@ def main() -> int:
                 raise ValueError(f"記録したパスが絶対パスでない: {filename!r}")
             normalized = os.path.normpath(filename)
             if not normalized.startswith(prefix):
+                continue
+            # 試験の支援のターゲット（Sources/MinutesTestSupport）は本体ではないので数えない（本体の 6 つのターゲットだけを数える）
+            if normalized.startswith(prefix + TEST_SUPPORT + os.sep):
                 continue
             # 同じファイルを 2 回数えない（どちらの記録が正しいか決まらない）
             if normalized in counted:

@@ -158,7 +158,7 @@ def missing_contains(base: str, registered_path: str) -> Optional[bool]:
         return None
 
     def key(name: str) -> str:
-        folded = name if sensitive else unicodedata.normalize("NFD", name).casefold()
+        folded = name if sensitive else unicodedata.normalize("NFD", name).casefold().translate(GEORGIAN_FOLD)
         return unicodedata.normalize("NFD", folded)
 
     def visible(name: str) -> str:
@@ -172,6 +172,11 @@ def missing_contains(base: str, registered_path: str) -> Optional[bool]:
         return False
     return [visible(name) for name in below[:len(rest)]] == [visible(name) for name in rest]
 
+
+# HFS+ の大小の規則は、グルジア文字のアソムタヴルリ（U+10A0〜U+10C5）をムヘドルリ（U+10D0〜U+10F5）と同じに扱う。Python の
+# casefold はアソムタヴルリをヌスフリ（U+2D00〜U+2D25）にするので、casefold の後にヌスフリをムヘドルリへ寄せる（APFS が同じに扱う
+# アソムタヴルリとヌスフリも、同じ形のまま一致する。3 つをまとめて同じ名前とみなし、認めない側に倒す）
+GEORGIAN_FOLD = {0x2D00 + offset: 0x10D0 + offset for offset in range(0x26)}
 
 # Unicode の Default_Ignorable_Code_Point のうち、書式文字（Cf）で表せないもの
 IGNORABLE_RANGES = ((0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x3164, 0x3164),

@@ -2255,6 +2255,16 @@ def worktree_location_case() -> None:
                 failures.append(f"worktree-location: {label}を挟んだ置き場所の判定でディレクトリを作った")
         if gone.exists():
             failures.append("worktree-location: 大小の違う置き場所の判定でディレクトリを作った")
+        # グルジア文字: HFS+ の大小の規則は U+10A0〜U+10C5 を U+10D0〜U+10F5 と同じに扱う（Python の casefold は U+2D00〜
+        # U+2D25 にする）。どちらの綴りも、ディレクトリのない作業ツリーの中として認めない
+        georgian = Path(directory) / "\u10d0\u10d1"
+        subprocess.run(["git", "-C", str(repository), "worktree", "add", "-q", "--detach", str(georgian)], env=env, check=True,
+                       capture_output=True)
+        shutil.rmtree(georgian)
+        for label, alias in (("アソムタヴルリ", "\u10a0\u10a1"), ("ヌスフリ", "\u2d00\u2d01")):
+            expect(f"worktree-location: グルジア文字の{label}の綴りの、ディレクトリのない作業ツリーの中",
+                   [*command, str(Path(directory) / alias / "base"), str(repository)], 0 if sensitive else 1,
+                   "" if sensitive else "ディレクトリがない", env=env)
         # 判定の間に作業ツリーが登録された（2 回目の一覧にだけ登録がある）場合は認めない。git の代わりは、2 回目以降の
         # worktree list の出力に登録を 1 つ足す
         shims = Path(directory) / "shims"
@@ -6825,7 +6835,11 @@ def coverage_repeated_case() -> None:
                                               ("違う綴り", ("Sources/A.swift", "Sources/./Sub/../A.swift"), 2, "重複している"),
                                               ("違う綴りが先", ("Sources/./A.swift", "Sources/A.swift"), 2, "重複している"),
                                               ("対象の外", ("Sources/A.swift", "Tests/B.swift", "Tests/B.swift"), 0, "（1 ファイル"),
-                                              ("別のファイル", ("Sources/A.swift", "Sources/B.swift"), 0, "（2 ファイル")):
+                                              ("別のファイル", ("Sources/A.swift", "Sources/B.swift"), 0, "（2 ファイル"),
+                                              # 試験の支援のターゲットは数えない。名前の似た隣のディレクトリは数える
+                                              ("試験の支援", ("Sources/A.swift", "Sources/MinutesTestSupport/T.swift"), 0, "（1 ファイル"),
+                                              ("試験の支援に似た名前", ("Sources/A.swift", "Sources/MinutesTestSupportX/T.swift"), 0,
+                                               "（2 ファイル")):
             report.write_text(json.dumps({"data": [{"files": [
                 {"filename": f"{root}/{name}", "summary": {"lines": {"count": 10, "covered": 10}}} for name in names]}]}), encoding="utf-8")
             expect(f"coverage: ファイルの記録の重複（{label}）", [str(SCRIPTS / "coverage-report.py"), str(report), "--measured-sources",
@@ -8244,6 +8258,9 @@ def run_docs_cases() -> None:
         ("浅くなった後に元の深さへ戻る続きの行", "> > [例\n> 続き\n> > 続き](missing.md)", "missing.md"),
         ("怠惰な続きの後に引用へ戻る続きの行", "> [例\n続き\n> 続き](missing.md)", "missing.md"),
         ("怠惰な続きの後に段落より深くなる括弧", "> [例\n続き\n> > 続き](missing.md)", ""),
+        # 引用の中の表の行も 1 行で終わり、次の行に続かない（表の行をまたいでリンクにしない）。1 行の中のリンクは確かめる
+        ("引用の中の表の行をまたぐ括弧", "> | 列 | 列 |\n> | --- | --- |\n> | [例 | 値 |\n> | 続き](missing.md) | 値 |", ""),
+        ("引用の中の表の行のリンク", "> | 列 | 列 |\n> | --- | --- |\n> | [例](missing.md) | 値 |", "missing.md"),
         # リンクの中にリンクは入らない。内側がリンクになれば、外側の「[」は文字のまま表示される。画像の外側は無効にしない
         ("入れ子のリンクの外側", "[外 [内](../README.md)](missing.md)", ""),
         ("入れ子のリンクの内側", "[外 [内](missing.md)](../README.md)", "missing.md"),
