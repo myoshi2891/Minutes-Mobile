@@ -2993,6 +2993,65 @@ def staged_rules_link_case() -> None:
                                 f"\n{output}")
 
 
+def staged_tracked_files_case() -> None:
+    """check.sh --staged の手順 3 の録音データの混入の検査が、作業ツリーではなくステージした scripts/check-tracked-files.py を
+    --root にリポジトリを渡して実行すること。インデックスで通常の実行できるファイル（100755）でなければ（実行権限なし・
+    シンボリックリンク）、実行せずに失敗すること。"""
+    global count
+    for label in ("ステージしたもの", "実行権限なし", "シンボリックリンク"):
+        count += 1
+        with tempfile.TemporaryDirectory() as directory:
+            env = isolated_git_env()
+            env.pop("MINUTES_CHECK_ISOLATED", None)
+            repository = Path(directory) / "repository"
+            (repository / "scripts").mkdir(parents=True)
+            (repository / ".tools" / "bin").mkdir(parents=True)
+            called = Path(directory) / "called"
+            (repository / "scripts" / "check.sh").write_text((SCRIPTS / "check.sh").read_text(encoding="utf-8"), encoding="utf-8")
+            for name in ("verify-docs.py", "test-lint-rules.py"):
+                (repository / "scripts" / name).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            for name in ("check.sh", "verify-docs.py", "test-lint-rules.py"):
+                (repository / "scripts" / name).chmod(0o755)
+            stage_tool_stubs(repository)
+            # 受け取った引数を記録する代わり（stage_tool_stubs の代わりを置き換える）
+            recorder = '#!/bin/sh\nprintf "%s\\n" "$*" > "$MINUTES_TEST_OUT"\n'
+            tracked = repository / "scripts" / "check-tracked-files.py"
+            tracked.unlink()
+            if label == "シンボリックリンク":
+                outside = Path(directory) / "outside.sh"
+                outside.write_text(recorder, encoding="utf-8")
+                outside.chmod(0o755)
+                tracked.symlink_to(outside)
+            else:
+                tracked.write_text(recorder, encoding="utf-8")
+                tracked.chmod(0o755 if label == "ステージしたもの" else 0o644)
+            gitleaks = repository / ".tools" / "bin" / "gitleaks"
+            gitleaks.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            gitleaks.chmod(0o755)
+            (repository / ".gitleaks.toml").write_text("", encoding="utf-8")
+            (repository / ".gitignore").write_text("/.tools\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q", "--template=", "-b", "main", str(repository)], env=env, check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repository), "add", "-A"], env=env, check=True, capture_output=True)
+            if label == "ステージしたもの":
+                # ステージした後に、作業ツリーの写しだけを失敗するものにする（ステージし直さない）
+                tracked.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            result = subprocess.run([str(repository / "scripts" / "check.sh"), "--staged"], capture_output=True, text=True,
+                                    env=dict(env, MINUTES_TEST_OUT=str(called)), timeout=60)
+            output = (result.stdout + result.stderr).strip()
+            if label == "ステージしたもの":
+                recorded = called.read_text(encoding="utf-8").strip() if called.is_file() else None
+                want = f"--root {os.path.realpath(repository)}"
+                # --root の値は同じ場所を指せばよい（/var と /private/var のような書き方の違いは問わない）
+                root = recorded.split(" ", 1) if recorded else []
+                same = len(root) == 2 and root[0] == "--root" and os.path.realpath(root[1]) == os.path.realpath(repository)
+                if result.returncode != 0 or not same:
+                    failures.append(f"check: --staged の手順 3 が、ステージした check-tracked-files.py を --root つきで実行しない"
+                                    f"（終了コード {result.returncode}・引数 {recorded!r}・期待 {want!r}）\n{output}")
+            elif result.returncode == 0 or called.exists() or "check-tracked-files.py が通常の実行できるファイルでない" not in output:
+                failures.append(f"check: --staged の手順 3 が、{label}の check-tracked-files.py を拒否しない（終了コード "
+                                f"{result.returncode}・実行 {called.exists()}）\n{output}")
+
+
 def staged_docs_link_case() -> None:
     """check.sh --staged の手順 10 が、ステージした scripts/verify-docs.py がシンボリックリンク（書き出した場所の外のスクリプトを
     指す）なら、実行せずに失敗すること。対照として、通常の実行できるファイルなら実行して通ること。"""
@@ -5640,6 +5699,7 @@ def test_versions() -> None:
     staged_raw_tree_case()
     staged_docs_link_case()
     staged_rules_link_case()
+    staged_tracked_files_case()
     coverage_record_message_case()
     # 明示した --steps が空なら、全手順を実行せずに使い方の誤りにする。
     # リポジトリの外の一時ディレクトリに写した check.sh で試す（誤って全手順を実行しても、手順 0 がこの自己試験を
@@ -7008,6 +7068,10 @@ def test_tracked() -> None:
     tracked_case("直下の build の行がない", 1, "/build/ の行がない", ignore=replaced(OK_GITIGNORE, "/build/\n", "build/\n"))
     tracked_case("追跡されている直下の build", 1, "build/App.o", files={"build/App.o": "x"})
     tracked_case("下位の build は追跡してよい", 0, "OK", files={"Sources/build/Generated.swift": "let b = 1\n"})
+    # ディレクトリの型も大文字と小文字を区別しない（git add --force で越えた BUILD/・XCUSERDATA/ を見落とさない）
+    tracked_case("大文字の直下の build", 1, "BUILD/output.txt", files={"BUILD/output.txt": "x"})
+    tracked_case("大文字の個人の設定", 1, "XCUSERDATA/User.xcuserstate", files={"XCUSERDATA/User.xcuserstate": "x"})
+    tracked_case("大文字の下位の build は追跡してよい", 0, "OK", files={"Sources/BUILD/Generated.swift": "let b = 1\n"})
     tracked_case("除外を取り消す行", 1, "除外を取り消す行", ignore=OK_GITIGNORE + "!sample.wav\n")
     tracked_case("入れ子の .gitignore の取り消し", 1, "Tests/.gitignore", files={"Tests/.gitignore": "!*.wav\n"})
     tracked_case("入れ子の .gitignore に取り消しがなければ通る", 0, "OK", files={"Tests/.gitignore": "*.tmp\n"})
@@ -8258,6 +8322,13 @@ def run_docs_cases() -> None:
         ("浅くなった後に元の深さへ戻る続きの行", "> > [例\n> 続き\n> > 続き](missing.md)", "missing.md"),
         ("怠惰な続きの後に引用へ戻る続きの行", "> [例\n続き\n> 続き](missing.md)", "missing.md"),
         ("怠惰な続きの後に段落より深くなる括弧", "> [例\n続き\n> > 続き](missing.md)", ""),
+        # 引用の中の字下げしたコード（印の後ろに空白 4 個以上で、段落の続きでない行）は、リンクとして確かめない。
+        # 引用の段落の続きの行の字下げはコードではなく、行をまたぐリンクの文として確かめる
+        ("引用の中の字下げしたコードのリンクの形", "> 前の段落\n>\n>     [例](missing.md)", ""),
+        ("引用の中の字下げしたコードの括弧", "> [例\n>\n>     続き](missing.md)", ""),
+        ("入れ子の引用の中の字下げしたコード", "> > 前\n> >\n> >     [例](missing.md)", ""),
+        ("引用の段落の字下げした続きの行", "> [例\n>     続き](missing.md)", "missing.md"),
+        ("引用の中のコードの後の段落のリンク", ">     コード\n>\n> [例](missing.md)", "missing.md"),
         # 引用の中の表の行も 1 行で終わり、次の行に続かない（表の行をまたいでリンクにしない）。1 行の中のリンクは確かめる
         ("引用の中の表の行をまたぐ括弧", "> | 列 | 列 |\n> | --- | --- |\n> | [例 | 値 |\n> | 続き](missing.md) | 値 |", ""),
         ("引用の中の表の行のリンク", "> | 列 | 列 |\n> | --- | --- |\n> | [例](missing.md) | 値 |", "missing.md"),

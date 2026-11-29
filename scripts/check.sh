@@ -539,7 +539,33 @@ step_3() {
     scripts/test-checks.py gitleaks tracked
   fi
   # 録音データ・試験の DB・秘密情報のファイルが、インデックス（ステージした分を含む）に入っていないこと（SEC-SUP-04）
-  scripts/check-tracked-files.py
+  if [ "$STAGED" = 1 ]; then
+    run_staged_tracked_files_check
+  else
+    scripts/check-tracked-files.py
+  fi
+}
+
+# --staged の手順 3 の録音データの混入の検査を、ステージした scripts/check-tracked-files.py で実行する（ステージしていない
+# 作業ツリーの変更で検査を変えない。手順 10 の verify-docs.py と同じ）。インデックスで通常の実行できるファイル（100755。
+# シンボリックリンクでない）であることを確かめてから、blob を一時ディレクトリへ書き出して実行する。検査するのは --root の
+# リポジトリのインデックスで、GIT_INDEX_FILE（部分的なコミットのフックが渡すインデックス）はそのまま引き継ぐ
+run_staged_tracked_files_check() {
+  local entry directory status=0
+  entry=$(git ls-files -s -- scripts/check-tracked-files.py) || fail "ステージした scripts/check-tracked-files.py の項目を取得できない"
+  case $entry in
+    "100755 "*) ;;
+    *) fail "ステージした scripts/check-tracked-files.py が通常の実行できるファイルでない（シンボリックリンク・実行権限なし・未追跡など）" ;;
+  esac
+  directory=$(mktemp -d)
+  if ! git cat-file blob :scripts/check-tracked-files.py > "$directory/check-tracked-files.py"; then
+    rm -rf -- "$directory"
+    fail "ステージした scripts/check-tracked-files.py を読めない"
+  fi
+  chmod 755 "$directory/check-tracked-files.py"
+  "$directory/check-tracked-files.py" --root "$ROOT" || status=$?
+  rm -rf -- "$directory"
+  return "$status"
 }
 
 step_4() {

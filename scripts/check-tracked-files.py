@@ -117,17 +117,20 @@ def working_lines(path: Path) -> List[str]:
 
 
 def excluded_by(name: str) -> str:
-    """そのパスを除外するはずの必須の行を返す（当てはまらなければ空文字列）。ファイル名は大文字と小文字を区別しない。
-    ファイル名の型（*.wav・.env など）は、git と同じくパスのどの階層の名前にも当てはめる（rec.wav/ の下のファイルも除外の対象）。"""
-    parts = name.split("/")
+    """そのパスを除外するはずの必須の行を返す（当てはまらなければ空文字列）。名前は大文字と小文字を区別しない
+    （ファイル名の型も、ディレクトリの型も。BUILD/・XCUSERDATA/ も除外の対象）。
+    ファイル名の型（*.wav・.env など）は、git と同じくパスのどの階層の名前にも当てはめる（rec.wav/ の下のファイルも除外の対象）。
+    /build/ はリポジトリ直下の名前にだけ当てはめる。"""
+    parts = [part.lower() for part in name.split("/")]
     for pattern in REQUIRED_IGNORE_LINES:
-        if pattern.startswith("/") and pattern.endswith("/"):
-            if len(parts) > 1 and parts[0] == pattern[1:-1]:
+        lowered = pattern.lower()
+        if lowered.startswith("/") and lowered.endswith("/"):
+            if len(parts) > 1 and parts[0] == lowered[1:-1]:
                 return pattern
-        elif pattern.endswith("/"):
-            if pattern[:-1] in parts[:-1]:
+        elif lowered.endswith("/"):
+            if lowered[:-1] in parts[:-1]:
                 return pattern
-        elif any(fnmatch.fnmatchcase(part.lower(), pattern.lower()) for part in parts):
+        elif any(fnmatch.fnmatchcase(part, lowered) for part in parts):
             return pattern
     return ""
 

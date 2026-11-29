@@ -1209,6 +1209,11 @@ class Checker:
             continued = False  # 前の行が段落の途中で、次の行に続きうる
             previous_depth = 0  # 前の行までの段落の引用の深さ（「>」の数。怠惰な続きの行では浅くならない）
             code = IndentedCode()
+            # 引用の中の字下げしたコードは、印を除いた本文の字下げで判定する（「>     例](x.md)」は引用の中のコード）。
+            # 外側の判定（code）は行の全体を見るので、引用の印の後ろの字下げをコードと読めない。段落が始まる行で深さが変わると、
+            # 引用の中の判定を始め直す（怠惰な続きの行では始め直さない）
+            quoted_code = IndentedCode()
+            quoted_code_depth = 0
             for number, line in prose_lines(text):
                 # 引用の行は、印を除いた本文で段落の続きを判定する（「> [例」「> 続き](x.md)」を 1 つの段落として読む）。
                 # 印だけの行（空の引用の行）は段落を切り、引用が深くなる（入れ子に入る）と段落を切る。浅くなる行（「>」が減る・
@@ -1222,27 +1227,36 @@ class Checker:
                 # 怠惰な続きの行（段落の途中で浅くなる行）は段落の深さを保つ。続く行が元の深さに戻っても入れ子に入ったとは
                 # みなさない（「> > [例」「> 続き」「> > 続き](x.md)」は 1 つの段落）。段落が始まる行で深さを読み直す
                 previous_depth = depth if starts else max(depth, previous_depth)
+                if starts and depth != quoted_code_depth:
+                    quoted_code = IndentedCode()
+                    quoted_code_depth = depth
                 if number != previous + 1:
                     code.interrupt()
+                    quoted_code.interrupt()
                 previous = number
                 continued = False
                 # 引用の中のコードフェンスの行はリンクとして確かめない（言語の指定は上で確かめた）
                 if number in quoted:
                     code.interrupt()
+                    quoted_code.interrupt()
                     continue
-                # 字下げしたコードブロックの中はリンクとして確かめない（段落の続きの行・箇条書きの中の段落は確かめる）
-                if code.is_code(line):
+                # 字下げしたコードブロックの中はリンクとして確かめない（段落の続きの行・箇条書きの中の段落は確かめる）。
+                # 引用の行は、引用の中の判定にも本文を渡す（外側の判定の段落の状態は、これまでどおり行の全体で進める）
+                outer_code = code.is_code(line)
+                if outer_code or (quote is not None and quoted_code.is_code(body)):
                     continue
                 # コメントで始まる行は、行の全体が HTML のブロックで、閉じた後ろの文字もリンクにならない（CommonMark）。
                 # 段落も切れる。引用の中では印を除いた本文で判定する（「> <!-- 注 -->」も HTML のブロック）。
                 # コード片の印の照合は check_snippets が別に行う
                 if COMMENT_OPEN.match(body):
                     code.interrupt()
+                    quoted_code.interrupt()
                     continue
                 # 定義が使った行（ラベル・リンク先・タイトル）は段落ではない。インラインのリンクとしても参照の使用としても読まず、
                 # 前後の行の段落を切る（定義の検査は reference_definitions の結果のリンク先で行う）
                 if number in definition_lines:
                     code.interrupt()
+                    quoted_code.interrupt()
                     continue
                 # 見出し・区切りの線・表の行は 1 行で終わり、次の行に続かない
                 alone = PARAGRAPH_END.match(body) is not None or number in rows or is_separator(body) or not body.strip()
