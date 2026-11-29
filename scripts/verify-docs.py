@@ -93,8 +93,11 @@ REFERENCE_LINK = re.compile(r"\[([^\]]*)\]\[([^\]]*)\]")
 SHORTCUT_LINK = re.compile(r"(?<![\\\]])\[(?!\^)([^\[\]]+)\](?![\[(])")
 # インラインのコード（`…`・``…``。開始と同じ長さのバッククォートで閉じる）。中のリンクの書き方はリンクにならない
 CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
-# 段落の中で行をまたぐインラインのコード（CommonMark。改行も中身に含む）
-PARAGRAPH_CODE_SPAN = re.compile(CODE_SPAN.pattern, re.DOTALL)
+# 段落の中で行をまたぐインラインのコード（CommonMark。改行も中身に含む）と、同じ行で閉じる HTML のコメントを、文の順に探す。
+# 先に始まった方が勝つ: コメントの中の逆引用符はコードの区切りにせず、先に始まったコードの中のコメントの形はコメントにしない。
+# 扱うコメントは同じ行で閉じるものだけである（INLINE_COMMENT と同じ範囲）。段落の途中で開いて後の行で閉じるコメントは、
+# ここではコメントとして扱わない（その中の逆引用符はコードの区切りとして読む。既知の限界）
+PARAGRAPH_CODE_SPAN = re.compile(r"(?P<comment><!--[^\n]*?-->)|(?<!`)(?P<ticks>`+)(?!`)(.+?)(?<!`)(?P=ticks)(?!`)", re.DOTALL)
 DETAILED_MAPPING = "要件 ID ↔ テスト"
 # 対応表で検査・試験を書く列の見出しに含まれる語
 TEST_COLUMN_WORDS = ("試験", "検査", "テスト")
@@ -1272,12 +1275,13 @@ class Checker:
             paragraph: List[Tuple[int, str, bool]] = []
             for entry in entries + [(0, "", False)]:
                 if not entry[2] and paragraph:
+                    # 同じ行で閉じるコメントは表示されないので除き（改行を含まないので行は保つ）、コードは空白に置き換える
                     joined = PARAGRAPH_CODE_SPAN.sub(
-                        lambda span: "".join("\n" if char == "\n" else " " for char in span.group(0)),
+                        lambda span: "" if span.group("comment") is not None
+                        else "".join("\n" if char == "\n" else " " for char in span.group(0)),
                         "\n".join(line for _, line, _ in paragraph))
                     for (number, _, continues), line in zip(paragraph, joined.split("\n")):
-                        # 同じ行で閉じるコメントの中も表示されないので確かめない
-                        masked.append((number, INLINE_COMMENT.sub("", line), continues))
+                        masked.append((number, line, continues))
                     paragraph = []
                 paragraph.append(entry)
             entries = masked

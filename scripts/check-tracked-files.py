@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """録音データ・試験の DB・秘密情報のファイルが、Git の管理に入っていないことの検査（SEC-SUP-04・05）。
 
-1. リポジトリ直下の .gitignore に、必須の行がある
+1. リポジトリ直下の .gitignore が、インデックスに通常のファイル（mode 100644・100755）としてあり、必須の行がある
+   （シンボリックリンク〈120000〉の .gitignore は git が規則として読まないので、blob の中身によらず違反にする）
 2. どの .gitignore にも、除外を取り消す行（! で始まる行）がない
 3. インデックス（追跡しているファイルと、ステージしたファイル）に、必須の行が除外する対象のファイルがない
    （git add --force は .gitignore を越えるので、インデックスの側も調べる）
@@ -101,6 +102,21 @@ def meaningful_lines(text: str) -> List[str]:
     return [line for line in lines if line and not line.startswith("#")]
 
 
+def indexed_modes(root: Path, name: str) -> List[str]:
+    """インデックスにあるその名前の mode（ステージの番号ごと。競合中は複数）。ls-files -s の「mode SP blob SP stage TAB 名前」から読む。"""
+    output = git(root, "ls-files", "-s", "-z", "--", name).decode("utf-8", "surrogateescape")
+    modes = []
+    for entry in output.split("\0"):
+        if not entry:
+            continue
+        head, _, path = entry.partition("\t")
+        fields = head.split(" ")
+        if path != name or len(fields) != 3:
+            raise Unreadable(f"{name}: インデックスの項目を読めない（{entry!r}）")
+        modes.append(fields[0])
+    return modes
+
+
 def indexed_lines(root: Path, name: str) -> List[str]:
     """インデックスにある内容（ステージした内容）の行。cat-file はフィルタ（textconv など）を通さない blob のバイト列を返す。"""
     try:
@@ -150,6 +166,10 @@ def check(root: Path) -> List[str]:
             errors.append("[SEC-SUP-04] .gitignore がインデックスにない（追跡していない .gitignore はコミットに入らない。git add .gitignore）")
         else:
             errors.append("[SEC-SUP-04] .gitignore がない")
+    elif any(mode != "100644" and mode != "100755" for mode in indexed_modes(root, ".gitignore")):
+        # シンボリックリンク（120000）の .gitignore は、git が規則として読まない（blob はリンク先のパスの文字列）。
+        # blob の中身に必須の行を並べても除外は効かないので、行を読む前に拒否する
+        errors.append("[SEC-SUP-04] .gitignore が通常のファイルとしてインデックスにない（シンボリックリンクなど。git は規則を読まない）")
     else:
         present = set(indexed_lines(root, ".gitignore"))
         for pattern, reason in REQUIRED_IGNORE_LINES.items():

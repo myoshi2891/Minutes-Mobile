@@ -7055,6 +7055,18 @@ def tracked_replace_gitignore(root: Path) -> None:
     output("replace", original, replacement)
 
 
+def tracked_symlink_gitignore(root: Path) -> None:
+    """インデックスの .gitignore を、必須の行を並べた内容を blob に持つシンボリックリンク（mode 120000）にする。
+    git はシンボリックリンクの .gitignore を規則として読まないので、blob の中身に行があっても合格にしない。"""
+    env = isolated_git_env()
+    good = root / ".git" / "symlink-gitignore"
+    good.write_text(OK_GITIGNORE, encoding="utf-8")
+    result = subprocess.run(["git", "-C", str(root), "hash-object", "-w", str(good)], check=True, capture_output=True, env=env)
+    blob = result.stdout.decode("utf-8").strip()
+    subprocess.run(["git", "-C", str(root), "update-index", "--cacheinfo", f"120000,{blob},.gitignore"],
+                   check=True, capture_output=True, env=env)
+
+
 def test_tracked() -> None:
     tracked_case("合格するリポジトリ", 0, "OK")
     tracked_case("似た名前のファイルは通る", 0, "OK",
@@ -7127,6 +7139,12 @@ def test_tracked() -> None:
                                          (root / "build/sub/.gitignore").write_text("!*.wav\n", encoding="utf-8")))
     tracked_case("インデックスにない .gitignore は合格にしない", 1, "インデックスにない",
                  after_add=lambda root: tracked_git(root, "rm", "--cached", "--quiet", ".gitignore"))
+    # シンボリックリンク（mode 120000）の .gitignore は、blob に必須の行があっても合格にしない（git は規則を読まない）
+    tracked_case("シンボリックリンクの .gitignore は合格にしない", 1, "通常のファイルとしてインデックスにない",
+                 after_add=tracked_symlink_gitignore)
+    # その場合も、ステージした録音データの検査は続ける
+    tracked_case("シンボリックリンクの .gitignore でも、ステージした録音データを見落とさない", 1, "Tests/rec.wav",
+                 files={"Tests/rec.wav": "RIFF"}, after_add=tracked_symlink_gitignore)
     # リポジトリの場所を指す変数は外し、GIT_INDEX_FILE は残す
     tracked_case("外から引き継いだ GIT_DIR などで別のリポジトリを読まない", 0, "OK", extra_env=tracked_other_repository)
     tracked_case("GIT_INDEX_FILE で渡したインデックスを検査する", 1, "staged.wav", extra_env=tracked_alternate_index)
@@ -8337,6 +8355,12 @@ def run_docs_cases() -> None:
         ("引用の行をまたぐインラインのコードの中のリンクの形", "> 前 `コード\n> [例](missing.md)` 後", ""),
         ("引用の行をまたぐインラインのコードの後のリンク", "> 前 `コード\n> 続き` [例](missing.md)", "missing.md"),
         ("段落をまたぐ逆引用符はコードにしない", "前 `コード\n\n[例](missing.md) 続き`", "missing.md"),
+        # コメントとコードは文の順に読む。先に始まったコメントの中の逆引用符はコードを開かず、後ろのリンクは確かめる
+        ("コメントの中の逆引用符の後のリンク", "前 <!-- ` --> [例](missing.md) 続き `", "missing.md"),
+        ("行をまたぐコードの前のコメントの中の逆引用符", "前 <!-- ` -->\n[例](missing.md) 続き `", "missing.md"),
+        # 先に始まったコードの中のコメントの形はコメントにしない（コードの中のリンクの形も確かめない）
+        ("コードの中のコメントの形", "前 `<!-- [例](missing.md)` 後 -->", ""),
+        ("行をまたぐコードの中のコメントの形", "前 `コード <!--\n[例](missing.md)` -->", ""),
         # 引用の中の表の行も 1 行で終わり、次の行に続かない（表の行をまたいでリンクにしない）。1 行の中のリンクは確かめる
         ("引用の中の表の行をまたぐ括弧", "> | 列 | 列 |\n> | --- | --- |\n> | [例 | 値 |\n> | 続き](missing.md) | 値 |", ""),
         ("引用の中の表の行のリンク", "> | 列 | 列 |\n> | --- | --- |\n> | [例](missing.md) | 値 |", "missing.md"),
