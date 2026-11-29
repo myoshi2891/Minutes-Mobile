@@ -16,9 +16,9 @@ MinutesMobile（iPhone 向け・端末内完結の議事録アプリ）の設計
 | 試験記録 | [04-test-records/README.md](04-test-records/README.md) | 様式のみ（2026-11-16） | 実機試験の記録の規則と様式。記録はまだない |
 | 試験記録 | [04-test-records/check-self-tests.md](04-test-records/check-self-tests.md) | 記録中（2026-11-20） | 検査の自己試験が効いていることの確認（突然変異）の記録。[dev-environment.md](03-detailed-design/dev-environment.md) §17.2 から移した |
 | 試験記録 | [04-test-records/device-test-design.md](04-test-records/device-test-design.md) | 土台（2026-11-17。実装前） | 実機手動試験のテスト設計書。プログラムで確かめられない観点の一覧・機材・試験ケースの骨子・実施の順序。手順の細部は各作業単位の実装の後に足す |
-| 試験記録 | [04-test-records/integration-test-items.md](04-test-records/integration-test-items.md) | 初版（2026-11-17。実装前） | 機能・結合テスト項目書。複数の部品をまたぐ自動テストの項目（定義済み 54・候補 13）と、MVP の機能要件からの逆引き |
-| 試験記録 | [04-test-records/e2e-test-items.md](04-test-records/e2e-test-items.md) | 初版（2026-11-17。実装前） | E2E テスト項目書。利用者の操作から成果物までを通すシナリオ（定義済み 8・候補 13）と、画面・起動の引数からの逆引き |
-| 試験記録 | [04-test-records/security-check-items.md](04-test-records/security-check-items.md) | 初版（2026-11-17。実装前） | セキュリティ確認項目書。10 領域の確認項目（定義済み 148・候補 10。うち本書で初めて挙げた候補 2。3 件は採用済み）と、SEC ID 48 件・脅威・設計書の注意点 73 件からの逆引き。P2・P3 は行だけ |
+| 試験記録 | [04-test-records/integration-test-items.md](04-test-records/integration-test-items.md) | 初版（2026-11-17。実装前） | 機能・結合テスト項目書。複数の部品をまたぐ自動テストの項目（定義済み 57・候補 13）と、MVP の機能要件からの逆引き |
+| 試験記録 | [04-test-records/e2e-test-items.md](04-test-records/e2e-test-items.md) | 初版（2026-11-17。実装前） | E2E テスト項目書。利用者の操作から成果物までを通すシナリオ（定義済み 8・候補 14）と、画面・起動の引数からの逆引き |
+| 試験記録 | [04-test-records/security-check-items.md](04-test-records/security-check-items.md) | 初版（2026-11-17。実装前） | セキュリティ確認項目書。10 領域の確認項目（定義済み 148・候補 11。うち本書で初めて挙げた候補 3。ほかに 3 件は採用済み）と、SEC ID 48 件・脅威・設計書の注意点 73 件からの逆引き。P2・P3 は行だけ |
 
 参照元（別リポジトリ・読み取り専用）: 別リポジトリ `Minutes` の `docs/design-local-phase*.md`（PC/Web 版 Minutes の設計書）。
 本書群で「Minutes P1 §n」は `design-local-phase1.md` の §n、「Minutes P2 §n」は `design-local-phase2.md` の §n を指す。Minutes の `archive/` は参照しない。
