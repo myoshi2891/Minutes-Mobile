@@ -1192,8 +1192,15 @@ class Checker:
             # 引用の印を除いた本文から表を探す（引用でない行・フェンスとコメントの中・引用の中のフェンスは表を区切る）
             hidden = commented_lines(text)
             stripped: List[Tuple[int, str]] = []
+            quote_depth = 0  # 前の行の引用の深さ（「>」の数）
             for number, line, inside, _ in fenced_lines(text):
                 marker = None if inside or number in hidden or number in quoted else QUOTE_PREFIX.match(line)
+                depth = marker.group(0).count(">") if marker else 0
+                # 引用の深さが変わる行で表を区切る（印を除くと深さが分からなくなるため）。入れ子の引用の段落と、その怠惰な
+                # 続きの行（「> > [例」「> | 続き](x.md) |」）を外側の表の行と数えない。同じ深さの表の行は、これまでどおり探す
+                if depth != quote_depth:
+                    stripped.append((0, ""))
+                quote_depth = depth
                 stripped.append((number, line[marker.end():] if marker else ""))
             rows |= {number for _, block in find_tables(stripped) for number, _ in block}
             # 確かめる行（行番号, 本文, 前の行と同じ段落の続きか）。先に集め、リンクのタイトルを同じ段落の続きの行から読めるようにする
