@@ -952,7 +952,7 @@ public enum RecordingIssue: Equatable, Sendable {
 | 書き出し前のハッシュ不一致 | `export_integrity_warning` | 録音の一部が保存時と異なる |
 | `ExportFailure` の録音中・削除中・上限超過・範囲の不整合 | `export_unavailable` | 録音は無事 |
 | `ExportFailure.unknownLengthLoss` | `export_audio_missing` | 「録音は無事」と言わない。長さの分からない欠落があり、その部分の音声は失われている。録音一式なら書き出せる |
-| `ExportFailure.cancelled`・`storage` | `export_failed` | 録音は無事 |
+| `ExportFailure.cancelled`・`storage` | `export_failed` | 録音の無事を言わない（欠落のある会議でも起きる）。書き出しの失敗・中止で、アプリの中の録音と文字起こしは書き出しの前から変わっていない |
 | 削除の完了を確認できない | `deletion_incomplete` | 次の起動で続きを行う |
 
 写像は、型ごとに網羅する関数（`ProblemMapping.kind(for:)`）で書く。`switch` に `default` を書かないので、エラーの分類を足すと、写像を足すまでビルドが通らない。

@@ -435,6 +435,12 @@ public struct MeetingDocument: Equatable, Sendable, Codable {
         public var currentRun: Int?
         /// 失敗区間の再試行の実行番号（transcription.md §7）
         public var retryRun: Int?
+        /// 失敗区間の再試行の記録（基本設計 transcription.md §7 の「再試行の実行番号の記録」）。retryRun と組で、
+        /// DB の取引の前に書く。再試行ごとに発行する識別子・選んだ連番・選ばなかった失敗区間の連番・元にした版
+        public var retryID: UUID?
+        public var retrySelected: [ChunkSequence]
+        public var retryUnselected: [ChunkSequence]
+        public var retryBaseVersion: Int?
     }
 
     /// 型と範囲の検証（SEC-INP-03）。各欄の型は復号の時点で検証済みなので、ここでは欄をまたぐ整合を見る
@@ -890,8 +896,11 @@ public enum SealDecision: Equatable, Sendable {
         }
     }
 
+    /// retainingUnsavedRecord: 起動時の書きかけの救済（§9）では true。どの分岐でも同じ連番の未保存の記録を消さない
+    /// （照合の f が、救済した範囲を元の範囲と比べてから消す）。下の register(_:conflict:existing:) もこの値を
+    /// ChunkTable.register へ渡す
     public func seal(
-        meeting: MeetingID, chunk: AssembledChunk, voice: VADResult,
+        meeting: MeetingID, chunk: AssembledChunk, voice: VADResult, retainingUnsavedRecord: Bool = false,
     ) throws(StorageFailure) -> SealOutcome {
         cadence.reset()
         let part = layout.partFile(meeting, chunk.sequence)
@@ -933,7 +942,7 @@ public enum SealDecision: Equatable, Sendable {
             row.fileState = .invalid
             let now = Timestamp(clock.now())
             if registerExisting {
-                _ = try ChunkTable.register(row, at: now, in: connection)
+                _ = try ChunkTable.register(row, at: now, retainingUnsavedRecord: retainingUnsavedRecord, in: connection)
             }
             try ChunkTable.recordConflict(row, kind: .recordUnreadable, existing: nil, at: now, in: connection)
             try files.remove(part)
@@ -948,9 +957,10 @@ public enum SealDecision: Equatable, Sendable {
             if registerExisting {
                 // 既存のファイルの状態は、読み直したハッシュと記録の照合で決める。位置は記録の開始サンプル（上で row に入れた）
                 row.fileState = record.digest == nil || record.digest == incoming ? .present : .hashMismatch
-                _ = try ChunkTable.register(row, at: now, in: connection)
-            } else {
-                // 行があり登録を省く再試行でも、保存は済んでいるので同じ連番の未保存の記録を消す
+                _ = try ChunkTable.register(row, at: now, retainingUnsavedRecord: retainingUnsavedRecord, in: connection)
+            } else if !retainingUnsavedRecord {
+                // 行があり登録を省く再試行でも、保存は済んでいるので同じ連番の未保存の記録を消す。救済の経路では消さない
+                // （行の WAV の範囲と未保存の記録の元の範囲を照合の f で比べ、失われた末尾を求めてから消す）
                 try ChunkTable.removeUnsavedRecord(row, in: connection)
             }
             if startConflict {
@@ -1030,6 +1040,7 @@ Chunk の登録（1 取引）:
 
 ```swift
     /// Chunk の登録・総サンプル数の更新・未保存の記録の削除を 1 取引で行う。何度呼んでも結果は同じ。
+    /// 結果は inserted・duplicate・conflict・discarded（例外確定で破棄した連番。登録しない）
     /// 起動時の書きかけの救済（§9）は retainingUnsavedRecord に true を渡し、未保存の記録を消さない
     /// （救済したサンプル数を記録の元の範囲と比べる前に消すと、失われた末尾を求められなくなる）
     static func register(
@@ -1038,6 +1049,15 @@ Chunk の登録（1 取引）:
         let key: [SQLValue] = [.text(row.meeting.description), .integer(Int64(row.sequence.value))]
         let incoming: SQLValue = row.digest.map { .text($0.description) } ?? .null
         return try connection.transaction { () throws(StorageFailure) in
+            // 例外確定で破棄した連番は登録しない（§6.3 の ③。表に行があるのは例外確定の取引が成立した会議だけ）。
+            // 行の有無と同じ取引で確かめ、挿入より前に拒否する。結果 discarded の呼び出し側は lossRecord を変えず、
+            // 残ったファイルを §6.3 の ③ のとおり隔離する
+            let discarded = try connection.query(
+                "SELECT 1 FROM discarded_unsaved_chunks WHERE meeting_id = ?1 AND sequence_no = ?2", key, stage: .register,
+            )
+            if !discarded.isEmpty {
+                return .discarded
+            }
             let existing = try connection.query(
                 "SELECT sha256 FROM audio_chunks WHERE meeting_id = ?1 AND sequence_no = ?2", key, stage: .register,
             )
@@ -1155,7 +1175,7 @@ Chunk の登録（1 取引）:
 
 | 項目 | 設計 |
 | --- | --- |
-| I/O を行う実行の文脈（申し送り） | `MeetingStore`（actor）は、未保存の記録・保存済みの Chunk の一覧（連番とファイルの状態）・確定中の Chunk・長さが不明な欠落の記録・総サンプル数をメモリ上の状態として持ち、追加・削除・登録の順序と内容をこの状態の上で 1 件ずつ決める。`unsaved_chunks` と `meeting.json` への書き込みの I/O は、会議ごとの公開の文脈 `MeetingDocumentPublisher`（専用の直列キュー `DispatchSerialQueue` を実行器にした actor。会議ごとに 1 つ）が行う。`MeetingStore` は依頼を待たずに投げ（`Task` で呼び、`await` しない）、完了を `MeetingStore.didComplete(_:)` で受け取る。`unsaved_chunks` の書き込みには、公開の文脈が持つ同じ DB の 2 本目の接続（WAL。`busy_timeout` 1 秒）を使う。Barrier の入力の問い合わせと書き出しのスナップショットは、I/O を待たずにメモリ上の状態から答える |
+| I/O を行う実行の文脈（申し送り） | `MeetingStore`（actor）は、未保存の記録・保存済みの Chunk の一覧（連番とファイルの状態）・確定中の Chunk・長さが不明な欠落の記録・総サンプル数をメモリ上の状態として持ち、追加・削除・登録の順序と内容をこの状態の上で 1 件ずつ決める。`unsaved_chunks` と `meeting.json` への書き込みの I/O は、会議ごとの公開の文脈 `MeetingDocumentPublisher`（専用の直列キュー `DispatchSerialQueue` を実行器にした actor。会議ごとに 1 つ）が行う。`MeetingStore` は依頼を待たずに投げ（`Task` で呼び、`await` しない）、完了を `MeetingStore.didComplete(_:)` で受け取る。**`unsaved_chunks` の DB の書き込みは、公開の文脈の直列キューで行わない:** 試行ごとに、並行のキュー（`UnsavedRecordWriter`。直列にしない `DispatchQueue`）の上で、その試行だけが使う接続（同じ DB。WAL。`busy_timeout` 1 秒。試行の終わりに閉じる）を開いて書く。書き込みが戻らないまま時間の上限（下の行）を過ぎても、その試行は実行中のまま残し、再試行は新しい試行の連番で別の実行の経路（別の接続）から始める（止まった書き込みが、再試行を始める実行器を占めない）。後から戻った古い試行は、取引の中の `attempt_no` の比較で新しい範囲を戻さず、その完了も actor が最新の試行でないとして捨てる（下の「試行の連番」）。同時に開く書き込みの接続は会議ごとに 2 本まで（止まった 1 本と再試行の 1 本）とし、止まった試行が 2 本とも戻らない間は、次の再試行を時間の上限ごとに失敗として数える（段階 3 の表示を続ける）。Barrier の入力の問い合わせと書き出しのスナップショットは、I/O を待たずにメモリ上の状態から答える |
 | 未保存の記録の書き込みの時間の上限（申し送り） | **5 秒**（設計値。`StorageTuning.unsavedWriteTimeoutMs`）。注入した `Scheduler` で測り、過ぎたら I/O の完了を待たずに actor の状態で失敗として扱う（段階 3 の表示と再試行の対象。試行の連番を新しくして再試行する） |
 | 試行の連番 | actor が対象（会議・連番）ごとに発行する。遅れて届いた完了は、その対象の最新の試行でなければ状態に反映しない。DB の範囲の更新は、取引の中で試行の連番を比べる（`unsaved_chunks.attempt_no`。§3.3）ので、古い試行の書き込みが後から完了しても新しい範囲を DB に戻さない。登録の取引が未保存の記録を消した後に、遅れて完了した古い試行の書き込みが記録を作り直さないよう、書き込みの取引は、その連番の `audio_chunks` の行があれば何も書かない（§3.3） |
 | `meeting.json` の世代 | actor が会議ごとに単調に増える世代を発行し、内容はその時点の状態の全体から作る。一時ファイルの名前は**世代ごとに別**で、`meeting.json.g{世代 10 桁}.tmp`（同じディレクトリ）。一時ファイルへの書き込みと同期は公開の文脈の外で並行してよく、公開済みの世代の確認と rename だけを公開の文脈で直列に行う |
@@ -1504,7 +1524,7 @@ public protocol ProtectionCoordinating: Sendable {
 | 1 | 保存ルートの属性を検証する | `StorageRoot.prepare()`（§2.3） |
 | 2 | DB を開く。壊れていれば退避して作り直す | §3.5。作り直した・`db/rebuild-pending` が残っている場合は、手順 4 の対象を全会議にする |
 | 3 | 削除の続きを行う | `tombstones/` の記録と、DB の墓標のある会議（§10 の手順 2 から）。**照合より先に行う** |
-| 4 | 会議を照合する | 下の「照合」。`transcribing`・`transcribed` の会議は、状態を DB と `meeting.json` で比べて `meeting.json` を書き直す。DB を作り直した会議では、加えて版のファイルの索引を戻す（照合の h） |
+| 4 | 会議を照合する | 下の「照合」。DB の状態が `finalized`・`transcribing`・`transcribed` の会議は、DB が壊れていない通常の起動でも、状態を DB と `meeting.json` で比べ、食い違えば DB の状態で `meeting.json` を原子的に書き直す（例: DB が `finalized`・`meeting.json` が `transcribing`。文字起こしの開始が失われた会議で、ジョブを作らず、文字起こしを始めない。基本設計 §13 の「開始が失われた会議の状態の書き直し」）。ほかの照合（Chunk など）は行わない。DB を作り直した会議では、加えて版のファイルの索引を戻す（照合の h） |
 | 5 | `recording` のまま残っていた会議を `stop_requested` にする | 事象 `stopRequested`。理由は、長さと終了時刻が「不明」で再開しなかった空白区間（照合の g が閉じたもの。`pendingInterruption` から作ったものを含む）が永続データにあれば `interruption_unresumed`、なければ `terminated`（手順 4 と 5 の間で落ちても、次の起動で同じ理由になる）。検出時刻は起動の時刻 |
 | 6 | `stop_requested`・`finalizing` の会議の Barrier を評価し、通れば `finalized` にする | §6.2 の手順 3〜5（メモリ上の未保存は 0 件）。通らなければ確定待ちとして残す。`finalizing` のまま残っていた会議は、先に `barrierFailed` で `stop_requested` に戻してから評価する |
 | 7 | `processing` のジョブを回収し、`transcribing` の会議の不足したジョブを作る。作り直しの保留（`rebuild_hold`）のある会議はジョブを作らず、実行もしない | [transcription.md](transcription.md) §5.4 |
@@ -1552,7 +1572,7 @@ public enum PartSalvage: Equatable, Sendable {
 
 | 計画 | 処理 |
 | --- | --- |
-| `salvage` | ①ファイルを `truncatedSize`（44 + サンプル数 × 2）まで切り詰める（奇数バイトの端数を捨てる）→ ②ヘッダを書き直す → ③媒体まで同期する → ④全体を読み直して SHA-256 を計算する → ⑤§4.4 の判定（`SealDecision`）で公開・登録する。**この登録では、どの判定の分岐でも未保存の記録を消さない**（`ChunkTable.register` に `retainingUnsavedRecord: true` を渡す）。記録は、救済したサンプル数をその元の範囲と比べる照合（下の「未保存の記録」の手順 2・3。照合の f）まで残し、比べて `fullySalvaged` のときにだけ消す（短い `.part` の救済で失われた末尾を、元の範囲から求めてから消すかを決める）。記録を作る場合の開始サンプルは、基本設計 §8 の①〜⑤で決める。**①自身の値:** その連番自身の未保存の記録の開始サンプル（DB と `meeting.json` の記録が食い違えば、①では決めない）。**直前の連番からの値:** ②連番 0 は 0（Chunk の位置は会議の開始からの累積サンプル数）。③直前の連番が未保存の記録を持つなら、登録済みの WAV の有無によらず、**その記録の元の範囲の終わり**（`original` の開始 + サンプル数。救済済みのサンプル数 `salvagedCount` も、登録済みの WAV の終わりも使わない。一部だけ救済した連番の WAV は元の範囲より短く、次の連番の開始と一致しないため）。④直前の連番が未保存の記録を持たず登録済みなら、そのハッシュの記録の `startSample` + サンプル数。**③は④より先に使う**（直前の連番にハッシュの記録があっても、未保存の記録があれば③）。**決め方:** ①と、②〜④で決まる値の両方があり、食い違う場合は、どちらが正しいかを決めず、推定した記録を作らずに隔離する（下の `quarantine` の行と同じ扱い。競合として復旧の結果に数える）。一致する、または①だけがある場合は①の値で救済する（直前の連番の長さが分からなくてもよい）。①がなければ②〜④で決まった値を使う。**連番 1 以降で、①がなく、②〜④のどれからも決められない場合（直前の連番に未保存の記録がなく、ハッシュの記録もない・読めない・`startSample` を持たない）は、開始位置を推定しない:** 切り詰めとヘッダの書き直し（①〜④）までを行って正式名で公開し、ハッシュの記録を作らずに、照合の d と同じ入口 `ChunkTable.registerWithUnknownStart`（開始位置不明・`invalid`）で登録して、「位置の分からない録音」として復旧の結果に数える（Barrier の不成立の理由になる。音声は消さない）。メモリ上の PCM はないので、照合の相手は読み直したファイル自身である。VAD は読み直した PCM から計算し直す |
+| `salvage` | ①ファイルを `truncatedSize`（44 + サンプル数 × 2）まで切り詰める（奇数バイトの端数を捨てる）→ ②ヘッダを書き直す → ③媒体まで同期する → ④全体を読み直して SHA-256 を計算する → ⑤§4.4 の判定（`SealDecision`）で公開・登録する。**この登録では、どの判定の分岐でも未保存の記録を消さない**（`seal` と `ChunkTable.register` に `retainingUnsavedRecord: true` を渡す。行がすでにあって登録を省く重複の分岐（`discardDuplicate`）でも `removeUnsavedRecord` を呼ばない）。記録は、救済したサンプル数をその元の範囲と比べる照合（下の「未保存の記録」の手順 2・3。照合の f）まで残し、比べて `fullySalvaged` のときにだけ消す（短い `.part` の救済で失われた末尾を、元の範囲から求めてから消すかを決める）。記録を作る場合の開始サンプルは、基本設計 §8 の①〜⑤で決める。**①自身の値:** その連番自身の未保存の記録の開始サンプル（DB と `meeting.json` の記録が食い違えば、①では決めない）。**直前の連番からの値:** ②連番 0 は 0（Chunk の位置は会議の開始からの累積サンプル数）。③直前の連番が未保存の記録を持つなら、登録済みの WAV の有無によらず、**その記録の元の範囲の終わり**（`original` の開始 + サンプル数。救済済みのサンプル数 `salvagedCount` も、登録済みの WAV の終わりも使わない。一部だけ救済した連番の WAV は元の範囲より短く、次の連番の開始と一致しないため）。④直前の連番が未保存の記録を持たず登録済みなら、そのハッシュの記録の `startSample` + サンプル数。**③は④より先に使う**（直前の連番にハッシュの記録があっても、未保存の記録があれば③）。**決め方:** ①と、②〜④で決まる値の両方があり、食い違う場合は、どちらが正しいかを決めず、推定した記録を作らずに隔離する（下の `quarantine` の行と同じ扱い。競合として復旧の結果に数える）。一致する、または①だけがある場合は①の値で救済する（直前の連番の長さが分からなくてもよい）。①がなければ②〜④で決まった値を使う。**連番 1 以降で、①がなく、②〜④のどれからも決められない場合（直前の連番に未保存の記録がなく、ハッシュの記録もない・読めない・`startSample` を持たない）は、開始位置を推定しない:** 切り詰めとヘッダの書き直し（①〜④）までを行って正式名で公開し、ハッシュの記録を作らずに、照合の d と同じ入口 `ChunkTable.registerWithUnknownStart`（開始位置不明・`invalid`）で登録して、「位置の分からない録音」として復旧の結果に数える（Barrier の不成立の理由になる。音声は消さない）。メモリ上の PCM はないので、照合の相手は読み直したファイル自身である。VAD は読み直した PCM から計算し直す |
 | `quarantine` | 0 サンプル・44 バイト以下・Chunk の上限（480,000 サンプル）を超える・読めない場合。削除せず、会議の `quarantine/part-{連番}.wav.part` へ置換しない rename で移す。連番を `audio_chunks` に `quarantined` として登録し、`meeting.json` の `quarantinedSequences` にも書く。隔離した連番は Barrier の不成立の理由になる（§6.1）。rename の後・登録の前に終わっても、次の起動の照合の c が `quarantine/` のファイルから登録し直す |
 
 **未保存の記録**（FR-SAV-05）は、毎回もとの範囲から欠落を求める。
@@ -1603,7 +1623,7 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | 順 | 処理 | 途中で落ちた場合 |
 | --- | --- | --- |
 | 0 | 録音中の会議なら拒否する。その会議の文字起こしの開始・再試行・不足分の作成、新しい書き出しの要求（[export.md](export.md) §3）、録音データと記録の書き込みを拒否し始める（永続化した削除要求がある間は、再起動の後も拒否を続ける） | 何も消えていない |
-| 1 | 削除要求（`tombstones/{meetingId}`）を原子的に作って同期し、続けて `meetings.deletion_requested_at` を記録する。この時点で一覧から消える。削除要求を作れなければ（`replaceAtomically` が失敗したら）、先に `tombstones/{meetingId}` があるかを確かめる。**あれば**（rename の後のディレクトリの同期で失敗した場合など）、削除要求は作られているので、失敗として扱わずに削除を続ける（次の起動も削除を続けるため）。確かめられなければ、拒否を解除せずに問題 `deletion_incomplete` を表示する（次の起動で、削除要求の有無で決まる）。**なければ**（一時ファイル `{名前}.tmp` も消してから）、文字起こし・書き出しを中止せずに削除を中止し、手順 0 で始めた拒否（その会議の文字起こしの開始・再試行・不足分の作成、録音データと記録の書き込み、`ExportService.rejectExports(for:)`）を同じプロセスの中で解除する（`ExportService.acceptExports(for:)`。再起動を待たない。拒否が続くのは永続化した削除要求がある間だけ）。**続けて**、文字起こし中・書き出し中なら中止を要求し、中止の完了（エンジンの停止の確認とジョブの完了の処理の終わり。書き出しの後始末の終わり。[transcription.md](transcription.md) §8.3）を、注入した `Scheduler` で上限 **10 秒**（設計値。`StorageTuning.deletionCancelTimeoutMs`）まで待つ。上限までに完了しなければ、削除要求を残したまま手順 2 以降に進まず、問題 `deletion_incomplete` を表示する | 削除要求があれば、次の起動で手順 2 から続ける（再起動の後には、前の起動のエンジンの実行は残らない） |
+| 1 | 削除要求（`tombstones/{meetingId}`）を原子的に作って同期し、続けて `meetings.deletion_requested_at` を記録する。この時点で一覧から消える。削除要求を作れなければ（`replaceAtomically` が失敗したら）、先に `tombstones/{meetingId}` があるかを確かめる。**あれば**（rename の後のディレクトリの同期で失敗した場合など）、**まだ確定したものとして扱わない:** `tombstones/` のディレクトリの同期をやり直し、成功したときだけ削除要求を確定したものとして削除を続ける（`meetings.deletion_requested_at` の記録・下の中止の待機を経て手順 2 へ）（同期の前に電源が落ちると、rename が失われて削除要求がなくなりうるため）。やり直しの同期も失敗したら、確かめられない場合と同じく、拒否を解除せずに削除を続けず、問題 `deletion_incomplete` を表示する（次の起動で、削除要求の有無で決まる）。確かめられなければ、拒否を解除せずに問題 `deletion_incomplete` を表示する（次の起動で、削除要求の有無で決まる）。**なければ**（一時ファイル `{名前}.tmp` も消してから）、文字起こし・書き出しを中止せずに削除を中止し、手順 0 で始めた拒否（その会議の文字起こしの開始・再試行・不足分の作成、録音データと記録の書き込み、`ExportService.rejectExports(for:)`）を同じプロセスの中で解除する（`ExportService.acceptExports(for:)`。再起動を待たない。拒否が続くのは永続化した削除要求がある間だけ）。**続けて**、文字起こし中・書き出し中なら中止を要求し、中止の完了（エンジンの停止の確認とジョブの完了の処理の終わり。書き出しの後始末の終わり。[transcription.md](transcription.md) §8.3）を、注入した `Scheduler` で上限 **10 秒**（設計値。`StorageTuning.deletionCancelTimeoutMs`）まで待つ。上限までに完了しなければ、削除要求を残したまま手順 2 以降に進まず、問題 `deletion_incomplete` を表示する | 削除要求があれば、次の起動で手順 2 から続ける（再起動の後には、前の起動のエンジンの実行は残らない） |
 | 2 | `tmp/export/{meetingId}/` を丸ごと消す | 同上 |
 | 3 | 会議ディレクトリを丸ごと消す | 同上 |
 | 4 | DB の行を消し（子の表は連鎖して消える）、`checkpointTruncate()` で WAL を切り詰める | 同上 |
@@ -1804,7 +1824,7 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | `seal_pending` の解消を起こすきっかけ（ロック解除の通知・前面復帰） | 保護データを読めるようになった通知、前面への復帰、起動時の復旧の手順 9 の 3 つ。どれも `ProtectionCoordinator.review` を通す | §8 |
 | 保管の判定・保護クラスの書き込み・作業の受け付けの順序を決める持ち主の型（§7.1） | `ProtectionCoordinator`（保存ルートに 1 つの actor。protocol は `ProtectionCoordinating`）。判定から書き込みと記録の完了までを 1 つの `Task` にし、`await` の前に状態に入れて再入の割り込みを防ぐ。作業は `accept` の後に始める | §8 |
 | 会議の削除で文字起こしの中止の完了を待つ時間の上限の値（§9） | 10 秒（`deletionCancelTimeoutMs`）。書き出しの中止の完了も同じ上限。削除要求を永続化した後に待ち、過ぎたら手順 2 に進まず `deletion_incomplete` を表示して、次の起動で手順 2 から続ける | §10 |
-| 未保存の記録の書き込みの時間の上限の値と、I/O を行う実行の文脈（§5.1 の「書き込みの I/O の遅れと actor の応答」） | 5 秒（`unsavedWriteTimeoutMs`）。I/O は会議ごとの公開の文脈 `MeetingDocumentPublisher`（専用の直列キューの actor。DB の 2 本目の接続を持つ）が行い、`MeetingStore` は待たない。範囲の更新は `attempt_no` で古い試行を DB に反映しない | §5.1・§3.3 |
+| 未保存の記録の書き込みの時間の上限の値と、I/O を行う実行の文脈（§5.1 の「書き込みの I/O の遅れと actor の応答」） | 5 秒（`unsavedWriteTimeoutMs`）。`meeting.json` の公開は会議ごとの公開の文脈 `MeetingDocumentPublisher`（専用の直列キューの actor）が行う。`unsaved_chunks` の DB の書き込みは、公開の文脈の直列キューとは別に、試行ごとの接続で並行のキュー（`UnsavedRecordWriter`）が行う（止まった書き込みが再試行を止めない）。`MeetingStore` はどちらも待たない。範囲の更新は `attempt_no` で古い試行を DB に反映しない | §5.1・§3.3 |
 | `meeting.json` の rename の呼び出しの時間の上限の値と、世代ごとの一時ファイルの名前・取り消し（削除）の時間の上限（§5.1 の「戻らない rename からの回復」） | rename とディレクトリの同期で 5 秒（`documentRenameTimeoutMs`）。一時ファイルは `meeting.json.g{世代 10 桁}.tmp`。取り消しの削除は 5 秒（`documentCancelTimeoutMs`）。結果の 3 通りの扱いは §5.1 | §5.1 |
 
 ---

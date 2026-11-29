@@ -107,7 +107,7 @@
 | 1 | この iPhone の中だけで処理します | 録音と文字起こしは、この iPhone の中だけで行います。録音や文字起こしを外部へ送信しません。 |
 | 2 | それでも残るリスク | iPhone の紛失・盗難に備えて、パスコードを設定してください。書き出したファイルは、このアプリの保護の外に出ます。保存先と共有先はご自身で管理してください。 |
 | 3 | 録音の前に同意を得てください | 国や地域によっては、参加者全員の同意が必要です。録音を始めるたびに、同意を得たかを確認します。 |
-| 4 | 録音はバックアップに含まれません | 録音は iPhone のバックアップに含まれません。**アプリを削除すると、録音はすべて消えます。** 残したい録音は「書き出し」で保存してください。 |
+| 4 | 録音はバックアップに含まれません | 録音は iPhone のバックアップに含まれません。**バックアップから iPhone を復元しても、録音は戻りません。** **アプリを削除すると、録音はすべて消えます。** アプリの署名の期限が切れた後にアプリを削除して入れ直した場合も、録音は戻りません。残したい録音は「書き出し」で保存してください。 |
 | 5 | 録音の中断をお知らせします | 着信などで録音が中断したとき、通知でお知らせします。通知を許可しなくても録音できます。 |
 
 - 5 ページ目の「はじめる」で、通知の権限を要求する（[recording.md](recording.md) §7）。結果によらず、`SettingsStoring.markOnboardingCompleted()` を呼んで一覧へ進む。
@@ -221,7 +221,7 @@
 | `sealingInProgress` | 「保存の途中の録音が N 件あります。保存が終わってから確認し直します」 |
 | `unknownLengthLosses` | 「長さの分からない欠けた部分が N か所あります（録音の中断の処理中にアプリが終了したため）」 |
 
-例外確定の確認のダイアログ: 「欠けた部分は元に戻せません。欠けた部分（合計 約 N 分）を除いて確定しますか」・「確定する」・「やめる」。未保存の録音があるときは、「まだ保存できていない N 件は破棄されます」を加える。
+例外確定の確認のダイアログ: 「欠けた部分は元に戻せません。欠けた部分（合計 約 N 分）を除いて確定しますか」・「確定する」・「やめる」。**欠けた部分に長さの分からないもの（範囲の分からない欠番・隔離・`unknownLengthLosses` など）が 1 つでもあれば、合計の分数（推定値）を出さず**、「欠けた部分は元に戻せません。長さの分からない欠けた部分があります。欠けた部分を除いて確定しますか」とする（長さの分かる部分だけの合計を、全体の長さのように見せない）。未保存の録音があるときは、どちらの文にも「まだ保存できていない N 件は破棄されます」を加える。
 
 ### 4.6 設定（SC-08）
 
@@ -519,7 +519,7 @@ public struct ProblemPresentation: Equatable, Sendable {
 | `export_integrity_warning` | 警告 | 録音の一部（N 件）が、保存時と内容が一致しません | 一致しない部分は、内容が変わっている可能性があります。残りは無事です | このまま書き出すか、やめるかを選んでください |
 | `export_unavailable` | お知らせ | いまは書き出せません | 録音は無事です | 録音の停止と確定の後に、もう一度お試しください |
 | `export_audio_missing` | 警告 | 連結した録音を作れません | 録音の一部に、長さの分からない欠落があります。その部分の音声は失われています | 「録音一式（ZIP）」で書き出してください。欠落の範囲は目録で確かめられます |
-| `export_failed` | 警告 | 書き出せませんでした | 録音は無事です。アプリの中のデータは変わっていません | もう一度お試しください |
+| `export_failed` | 警告 | 書き出せませんでした | アプリの中の録音と文字起こしは、書き出しの前から変わっていません | もう一度お試しください |
 | `deletion_incomplete` | 警告 | 削除を最後まで完了できませんでした | ほかの会議の録音は無事です。この会議は一覧から消えています | 次にアプリを開いたときに、残りを自動で削除します |
 | `notifications_denied` | お知らせ | 通知が許可されていません | 録音に影響はありません | 録音の中断を通知で知りたい場合は、「設定」アプリで通知を許可してください |
 
@@ -734,6 +734,11 @@ nonisolated final class PresenterGeneration: Sendable {
     func isCurrent(_ generation: UInt64) -> Bool {
         value.load(ordering: .sequentiallyConsistent) == generation
     }
+
+    /// 今の番号（進めない）。update が、出した時点の録音の表示に結び付けるために読む
+    func current() -> UInt64 {
+        value.load(ordering: .sequentiallyConsistent)
+    }
 }
 
 /// Live Activity の表示（RecordingStatusPresenting の本番の実装）。
@@ -776,9 +781,13 @@ nonisolated struct LiveActivityPresenter: RecordingStatusPresenting {
     }
 
     func update(_ content: LockScreenContent) async {
+        // 出した時点の録音の表示（start の世代）に結び付ける。実行の時点で end・新しい start が来ていれば、
+        // 古い録音の状態を新しい録音の表示に当てないよう、Activity を選ぶ前に捨てる
+        let session = generation.current()
         // 前の update の完了を待ってから OS へ渡す。遅れて終わった古い更新が、後から出した更新を上書きしない
         await updates.enqueue {
             for activity in Activity<RecordingActivityAttributes>.activities {
+                guard generation.isCurrent(session) else { return }
                 // 表示中の値を渡し、同じ内容の更新（30 秒ごとの更新）では時間表示の起点を変えない
                 await activity.update(makeContent(content, previous: activity.content.state))
             }
@@ -842,7 +851,7 @@ nonisolated final class UpdateChain: Sendable {
 | 状態の型（申し送り） | `LockScreenContent`: 状態（`recording`・`interrupted`）と経過時間（秒）だけ。**文字列の欄がない**ので、会議タイトル・本文を渡せない（SEC-PLT-07） |
 | Live Activity の値 | `RecordingActivityAttributes.ContentState`: 状態、止まった経過時間、OS の時間表示の起点の時刻（録音中だけ）。固定の属性は持たない |
 | 始める・終える | 録音の状態が `capturing` になったら `start`、`idle`・`stopping` になったら `end`。Push は使わない（`pushType` は `nil`） |
-| 更新の順序 | `update` は、出した順に OS へ渡す。**更新を直列にする:** `UpdateChain` が、前の `update` の完了（`Activity.update` の `await` が戻る）を待ってから次の更新を始める。番号を振って古い更新を捨てる方式は使わない（送る前の古い更新は捨てられても、送っている途中の古い更新が後から出した更新の後に OS に届くことは防げないため）。この順序は `start`・`end` の世代番号（`PresenterGeneration`）とは別に持ち、更新で世代番号を進めない |
+| 更新の順序 | `update` は、出した順に OS へ渡す。**更新を直列にする:** `UpdateChain` が、前の `update` の完了（`Activity.update` の `await` が戻る）を待ってから次の更新を始める。番号を振って古い更新を捨てる方式は使わない（送る前の古い更新は捨てられても、送っている途中の古い更新が後から出した更新の後に OS に届くことは防げないため）。この順序は `start`・`end` の世代番号（`PresenterGeneration`）とは別に持ち、更新で世代番号を進めない。**各更新は、出した時点の世代（`current()`）に結び付ける:** 待ち行列で実行される時点（Activity を選ぶ前と、各 Activity を更新する前）にその世代がまだ最新かを確かめ、`end` か新しい `start` が来ていれば何もせずに捨てる（古い録音の状態が、新しい録音の Activity に当たらない） |
 | 古い `start` の扱い | `start` と `end` は呼ぶたびに世代番号（`PresenterGeneration`）を進める。`start` は、前の表示を終わらせる `await` の後と `Activity.request` の後に、自分の番号がまだ最新かを確かめる。`await` の間に `end`（録音の停止）か新しい `start` が来ていれば、表示を作らない（作った後なら自分で終わらせる）。停止の後に古い `start` が表示を残さない |
 | 更新の頻度（申し送り） | 契機は録音パイプラインが届けるスナップショット（`RecordingSnapshot`。§5.2）である。**状態が変わったとき**（録音中 ↔ 中断中）は直ちに更新する。録音中は、**累積サンプル数が前回の更新から 30 秒分（480,000 サンプル。初期値）進むたび**に更新し、時間表示の起点をスナップショットの値に合わせ直す。**Chunk の確定・保存の成否によらない**（保存が遅れている・失敗している段階 3 でも、録音が続いていれば更新する）。取り出しが起きない状態（中断中など）では、アプリが動ける間、注入した `Scheduler` で 30 秒ごとに同じ内容を更新し、古くなる時刻だけを延ばす（タイマーの値から経過時間を作らない。INV-08）。更新は保存の actor の I/O を待たない |
 | 古くなる時刻 | 開始と更新のたびに、`staleDate` を最後の更新の 90 秒後にする（`staleAfterSeconds`。初期値で、TST-DEV-12 で見直す）。中断中の静止した表示にも付ける。アプリが更新できない場合（サスペンド・終了・クラッシュ）にだけ古くなる |

@@ -922,9 +922,9 @@ public enum JobSelector {
 | --- | --- |
 | 実行番号の発番 | 「DB の最大の実行番号」と「`stt/` にある `run-*` の最大の番号」の大きい方 + 1（基本設計 §4.3）。発番したら、ジョブを作る前に `stt/run-{実行番号}/` を作る（[storage.md](storage.md) §2.2）。空のディレクトリが残っても消さない |
 | ジョブの作成 | 連番 0 から最大の連番まで、ファイルの状態が `present` の Chunk に `transcribe_chunk` を `pending` で作る。利用できない Chunk（欠番・`missing`・`hash_mismatch`・`invalid`・`quarantined`）には作らず、版のファイルの「利用できなかった Chunk」に理由を書く（§6.2） |
-| 起動時の回収 | `processing` のまま残った行に、事象 `reclaimed` を適用する（回数が残れば `pending`、尽きていれば `failed`）。実行世代を消す |
+| 起動時の回収 | `processing` のまま残った行について、先にその連番の失敗の記録（`{連番}.failed.json`。§4.4）を読む。**記録があり、`attemptGeneration` が行の実行世代と一致すれば、試行回数によらず、記録の分類（`failureClass`）と理由で `failed` にする**（記録を公開した後・DB の取引の前に落ちた場合。基本設計 §4.3）。一致しない・読めない・実行世代のない記録は、今の試行のものと確かめられないので記録がないものとして扱い（回収の取引を確定した後に消す。回収で新しい記録を公開した場合は消さない）、事象 `reclaimed` を適用する（回数が残れば `pending`、尽きていれば `failed`。`failed` にするときは取引の前に分類 `INTERNAL` の失敗の記録を公開する）。どちらでも実行世代を消す。`failed` にした行の結果ファイルは、保存済みでも再利用しない |
 | 不足分の作成 | 起動のたびに、`transcribing` の会議のうち、作り直しの保留（`meetings.waiting_reason` が `rebuild_hold`。§8.1）のない会議について行う（基本設計 §4.3。[storage.md](storage.md) §9 の手順 7）。保留のある会議は、利用者の再開の指示で保留を外す操作の中で、同じ規則で作る。使う実行番号は、①`meeting.json` の失敗区間の再試行の実行番号（あれば）、②その会議のジョブ行の最大の実行番号、③`stt/` の最大の番号、④なければ 1、の順で決める。新しく発番しない |
-| 結果ファイルの再利用 | 不足分を作るとき、その実行番号の結果ファイルがあり、下の 3 つをすべて満たす Chunk は `succeeded`、そうでなければ `pending` で作る。既存のジョブ行は変更しない |
+| 結果ファイルの再利用 | 不足分を作るとき、次の順で決める（基本設計 §4.3）。①**`meeting.json` に失敗区間の再試行の記録（`retryRun`・`retryID`・`retrySelected`・`retryUnselected`・`retryBaseVersion`。[storage.md](storage.md) §3.1）があれば、その規則を失敗の記録より優先する:** 選んだ連番は、同じ `retryID` の失敗の記録があればその分類で `failed`、同じ `retryID` の結果ファイルがあり下の 3 つを満たせば `succeeded`、どちらもなければ `pending`（識別子のない・違う結果ファイルと失敗の記録は使わない。読めない失敗の記録は `pending`）。選ばなかった失敗区間の連番は、結果ファイルによらず `failed`（理由 `retry_not_selected`）。記録にない Chunk は、元にした版のファイルに記録した結果ファイルの SHA-256 と一致し下の 3 つを満たすものだけを `succeeded`、それ以外は `failed`（理由 `retry_result_unavailable`。`pending` にしない）。②**記録がなければ、その実行番号の失敗の記録がある Chunk は、検証に通る結果ファイルがあっても、記録の分類と理由で `failed` として作る**（利用者が再試行するまで認識し直さない。`reuse_rejection` に `failed_record`。読めない記録も `failed`）。③失敗の記録がなく、その実行番号の結果ファイルがあり、下の 3 つをすべて満たす Chunk は `succeeded`、そうでなければ `pending` で作る。`failed` にする行の失敗の記録は、取引の前に公開する。既存のジョブ行は変更しない |
 
 結果ファイルを再利用できる条件:
 
@@ -1209,10 +1209,10 @@ public enum TranscriptMerger {
 
 | 順 | 処理 |
 | --- | --- |
-| 1 | 開始条件を評価する。会議が `transcribed` で、`meetings.current_version` が再試行を決めた時点の版（元の版）と一致することを確かめ、合わなければ何も書かずに止める（遅れて届いた重複の再試行に、手順 3 の `meeting.json` の書き込みをさせない）。表示中の版のファイルを読み、完全性の照合（§6.3）に通ることを確かめる。通らなければ再試行せず、再文字起こし（全体）を案内する |
+| 1 | 開始条件を評価する。会議が `transcribed` で、`meetings.current_version` が再試行を決めた時点の版（元の版）と一致することを確かめ、合わなければ何も書かずに止める（遅れて届いた重複の再試行に、手順 3 の `meeting.json` の書き込みをさせない）。表示中の版のファイルを読み、完全性の照合（§6.3）に通ることを確かめる。利用者が選んだ連番（1 つ以上）が版のファイルの `failedChunks` にあることを確かめる。**失敗区間でない利用できる Chunk（表示中の版で成功している区間）のそれぞれで、結果ファイルが表示中の版に記録した SHA-256 と一致し、§5.4 の再利用の条件を満たすことを確かめる。** どれかが通らなければ、何も書かずに再試行せず、再文字起こし（全体）を案内する（選んでいない成功区間を認識し直さない。基本設計 §7 ④） |
 | 2 | 版のファイルの実行番号を、この再試行の実行番号とする |
-| 3 | その実行番号を、失敗区間の再試行の実行番号として `meeting.json` に書く（**DB の取引より前**） |
-| 4 | DB の 1 取引: ①版のファイルの `failedChunks` の連番ごとに、`transcribe_chunk` がなければ `pending` で作り、`failed` なら事象 `userRetry` で `pending` に戻す。②失敗区間でない利用できる Chunk に行がなければ、§5.4 の再利用の条件で `succeeded` または `pending` として作る。③`merge_transcript` がなければ `pending` で作り、あれば事象 `mergeReset` で `pending` に戻す。④`meetings.current_run` をこの実行番号にし、会議を `transcribing` にする（事象 `transcriptionStarted(basedOn: 元の版)`。合わなければ取引を取り消す） |
+| 3 | その実行番号を、失敗区間の再試行の実行番号として、新しく発行した再試行の識別子・選んだ連番・選ばなかった失敗区間の連番・元の版と組で `meeting.json` に書く（**DB の取引より前**。[storage.md](storage.md) §3.1 の `retryRun`・`retryID`・`retrySelected`・`retryUnselected`・`retryBaseVersion`）。続けて、④で `failed` にする行（選ばなかった失敗区間）の失敗の記録（理由 `retry_not_selected`・`retryID`）を公開する |
+| 4 | DB の 1 取引: ①**選んだ連番だけ**、`transcribe_chunk` がなければ `pending` で作り（再試行の識別子を持たせる）、`failed` なら事象 `userRetry` で `pending` に戻し、`succeeded` でも `pending` に戻して回数を戻し理由 `retry_pending` を記録する。**選ばなかった失敗区間の連番**は `pending` にしない: 行がなければ `failed`（理由 `retry_not_selected`）で作り、`failed` の行はそのまま残し、`succeeded` の行は表示中の版に合わせて `failed`（理由 `retry_not_selected`）に変える。②失敗区間でない利用できる Chunk は、手順 1 で確かめた結果ファイルを使う: 行がなければ `succeeded` として作り、`failed` の行は `succeeded` に戻す（`pending` にして認識し直さない。手順 1 の後に結果ファイルが変わって条件を満たさなくなっていれば、取引を取り消して再試行せず、再文字起こし（全体）を案内する。手順 3 で書いた再試行の記録と失敗の記録は、`meeting.json` を状態 `transcribed` のまま書き直して記録を除き、失敗の記録を消す）。③`merge_transcript` がなければ `pending` で作り、あれば事象 `mergeReset` で `pending` に戻す。④`meetings.current_run` をこの実行番号にし、会議を `transcribing` にする（事象 `transcriptionStarted(basedOn: 元の版)`。合わなければ取引を取り消す） |
 | 5 | `meeting.json` に状態を書き、ジョブの実行を始める |
 
 - 新しい版ができるまで、以前の版を表示し続ける。画面が読むのは版のファイルだけなので、処理の途中の結果が混ざらない。

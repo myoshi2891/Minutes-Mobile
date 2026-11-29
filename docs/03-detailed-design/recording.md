@@ -1270,7 +1270,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | 11 | 再開の失敗 | 4 つの段のそれぞれで失敗させ、入力の停止・保持分の破棄・無効化が指示されること。通知の予約し直しが `cancel_notice`・`close_gap` のそれぞれで指示され、①・②（セッション・入力）の失敗では指示されないこと（§5.3） | TST-INT-02 |
 | 12 | 停止の並びと理由 | `capturing`・`interrupted_waiting`・`rebuilding_draining`・`rebuilding_restarting` のそれぞれから、同じ並びの停止が指示されること。`interrupted_resuming`・`rebuilding_restarting` で停止した場合（結合）: ②の後に再開後のサンプルを届けてから停止すると、残りの段が行われず `restartSucceeded` が届かず、そのサンプルが末尾の Chunk に入り、空白区間が再開後の最初のサンプルで閉じること。停止の要求の後・入力を止める前に取り込んだサンプル（取り込みの時刻が停止時刻以後）が末尾の Chunk に入らないこと。再開後のサンプルがすべて停止時刻以後なら、空白区間が停止時刻で閉じること。②の前に停止すると、空白区間が停止時刻で閉じ、新しい入力のサンプルが Chunk に入らないこと。`.stopRequested(.manual)`・`.stopRequested(.diskFull)`・`.stopRequested(.writeFailed)`・`.stopRequested(.noInput)` を受け付け、`submitMeetingStop` に同じ理由が渡ること（`write_failed` の並びが `disk_full` と同じであること）。`terminated` を受け付けないこと | TST-INT-07 |
 | 13 | 入力の喪失 | 再構築で使える入力がなければ、停止理由 `no_input` で停止の並びが指示されること | TST-INT-04 |
-| 14 | 保留した事象の配り直し | 入力の開始の途中で届いた割り込みが、開始の成功の後に配り直されること | TST-INT-01・05 |
+| 14 | 保留した事象の配り直し | §5.2 の表のとおり、段ごとに分けて確かめる。①`preparing` で届いた割り込み（`interruptionBegan`）は保留されず、最初のバッファを待たずに `interrupted_draining` へ進み（世代+1。保留した事象は捨てる）、遅れた `firstBufferArrived`・`startFailed` が拒否されること。②`preparing` で届いた構成の変更（`configurationChanged`・`mediaServicesReset`）は保留され、`firstBufferArrived` の後に配り直されること。③`interrupted_resuming`・`rebuilding_restarting` で届いた割り込みと構成の変更は保留され、`restartSucceeded` の後に配り直されること | TST-INT-01・05 |
 | 15 | sample rate の変化（結合） | 合成音声を 48 kHz で流し、途中で 24 kHz に変えて再構築する。出力のサンプル番号が連続し、空白区間が 1 つ記録されること | TST-AUD-05 |
 | 16 | 時刻の正（結合） | 録音の途中で壁時計を進める・戻す。Chunk の位置が変わらないこと | TST-AUD-06 |
 | 17 | 割り込みと再開（結合） | 差し替えたセッションで割り込みを流す。割り込み前の音声が短い Chunk になり、再開後のサンプルが次の連番の Chunk に入り、空白区間の長さが手動の時計で進めた分になること | TST-INT-01、FR-INT-01 |
