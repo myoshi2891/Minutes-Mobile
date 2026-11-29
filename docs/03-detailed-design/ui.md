@@ -167,7 +167,7 @@
 | 順 | 要素 | 内容 |
 | --- | --- | --- |
 | 1 | タイトル | 表示と「編集」。編集は入力欄のシートで行い、`MeetingTitle.sanitized` で検証する。タイトルの表示には、標準のテキスト選択を付けない（§7.3） |
-| 2 | 状態の帯 | 会議の状態と、待っている理由（`TranscriptionWaitReason` の文言。下の表）。文字起こし中は「30 件中 12 件」と進み具合の棒。DB の作り直しで付けた保留（`rebuild_hold`。基本設計 [transcription.md](../02-basic-design/transcription.md) §4.3・§8）のある `transcribing` の会議では、待っている理由より先に、保留の理由「会議の一覧を作り直したため、文字起こしを止めています。続けるには『文字起こしを再開する』を押してください」を出す |
+| 2 | 状態の帯 | 会議の状態と、待っている理由（`TranscriptionWaitReason` の文言。下の表）。文字起こし中は「30 件中 12 件」と進み具合の棒。DB の作り直しで付けた保留（`rebuild_hold`。[transcription.md](transcription.md) §8.1。基本設計 [transcription.md](../02-basic-design/transcription.md) §4.3・§8）のある `transcribing` の会議では、待っている理由より先に、保留の理由「会議の一覧を作り直したため、文字起こしを止めています。続けるには『文字起こしを再開する』を押してください」を出す |
 | 3 | 問題（あれば） | `merge_failed`・`transcript_version_rejected`・`finalization_blocked` などを 3 点で出す |
 | 4 | 文字起こし | セグメントを、会議時刻（`AudioTimeline`）つきで並べる。`LazyVStack`（NFR-PRF-04）。空白区間・利用できなかった区間・文字起こしできなかった区間を、その位置に挟む |
 | 5 | エンジンの情報 | 「音声認識: OS 標準 ／ ja_JP ／ iOS 27.2（27C100）」を常に出す（FR-STT-09） |
@@ -182,6 +182,7 @@
 | `thermal` | 「iPhone が熱くなっているため、文字起こしを見合わせています」 | 「このまま実行する」 |
 | `low_power` | 「低電力モードのため、文字起こしを見合わせています」 | 「このまま実行する」 |
 | `auto_start_disabled` | 「文字起こしはまだ行っていません」 | 「文字起こしを始める」 |
+| `rebuild_hold` | 状態の帯の保留の文（上の表の 2）を使う | 「文字起こしを再開する」（[transcription.md](transcription.md) §8.1 の作り直しの保留を外す） |
 | `engine_not_stopped` | 「前の文字起こしの処理が止まるのを待っています。録音は無事です」 | —（止まったら自動で再開する。[transcription.md](transcription.md) §5.2） |
 
 | 文字起こしの中の要素 | 表示 |
@@ -498,7 +499,7 @@ public struct ProblemPresentation: Equatable, Sendable {
 | `microphone_close_unconfirmed` | 重要 | マイクを閉じたことを確認できていません | 保存済みの録音は無事です。新しい音声は録音に入れていません。保存できていない音声がある場合は、保存の失敗が解消したときに保存し直します。それまでにアプリが終了すると、その分は失われます | 保存できていない音声がある場合は、アプリを終了する前に、保存されるのを待ってください（「録音を保存できていません」の案内に従う）。しばらく待っても消えない場合は、アプリを終了してください（終了するとマイクは閉じます。保存できていない音声がある場合、その分は失われます） |
 | `audio_dropped` | 警告 | 録音の一部（約 N 秒）を記録できませんでした | 録音は続いています。記録できなかった部分は、空白として残ります | 操作は不要です。繰り返す場合は、ほかのアプリを閉じてください |
 | `storage_low` | 警告 | 空き容量が少なくなっています | 録音は続いています。あと約 N 分録音できます | 不要なデータを削除してください |
-| `storage_critical` | 重要 | 空き容量がほとんどありません | 録音は続いています。あと約 N 分で保存できなくなります | すぐに不要なデータを削除するか、録音を停止してください |
+| `storage_critical` | 重要 | 空き容量がほとんどありません | 保存済みの録音は無事です。空き容量は約 N 分の録音の分だけで、それを過ぎると新しい音声を保存できなくなります | すぐに不要なデータを削除するか、録音を停止してください |
 | `chunk_unsaved` | 重要 | 録音を保存できていません | 直近の N 件（1 件は最長 30 秒）はまだ保存できていません。アプリが終了すると、この分は失われます | 不要なデータを削除して、空き容量を作ってください。アプリを終了しないでください |
 | `storage_exhausted` | 重要 | 保存できない状態が続いたため、録音を停止しました | 保存済みの録音は無事です。未保存の N 件は、アプリが終了すると失われます | 空き容量を作ってから「再試行」を押してください。すぐに空けられない場合は「未保存分を書き出す」で退避できます |
 | `finalization_blocked` | 警告 | 録音を確定できません | 録音の一部（N か所）が欠けているか、保存時と一致しないか、確かめられないか、まだ保存できていません。保存時と一致することを確かめた部分は無事です。それ以外の部分は失われている可能性があり、保存できていない分はアプリが終了すると失われます | 内容を確かめて「再試行」するか、欠けた部分を承知のうえで確定してください |
@@ -509,7 +510,7 @@ public struct ProblemPresentation: Equatable, Sendable {
 | `database_rebuilt_damaged` | 警告 | 会議の一覧を作り直しました | 作り直しで、保存時と内容が一致しない録音、確かめられない録音、復元できなかった書きかけの録音（合わせて N 件）が見つかりました。残りの録音は無事です | 会議を開いて、使えない部分を確かめてください。文字起こしの途中だった会議は、「文字起こしを再開する」を押してください |
 | `engine_unavailable` | 警告 | いま、文字起こしを使えません | 文字起こしを使えなくても、録音は変わりません。録音と書き出しは使えます | 「設定」で対応状況を確かめてください |
 | `transcription_deferred` | お知らせ | 文字起こしを一時的に見合わせています | 録音は無事です | 条件が戻ると自動で再開します。すぐに実行することもできます |
-| `transcription_segment_failed` | 警告 | 一部の区間（N か所）を文字起こしできませんでした | 録音は無事です。ほかの区間の文字起こしは表示しています | その区間の「再試行」を押してください |
+| `transcription_segment_failed` | 警告 | 一部の区間（N か所）を文字起こしできませんでした | 文字起こしに失敗しても、録音は変わりません。ほかの区間の文字起こしは表示しています | その区間の「再試行」を押してください |
 | `merge_failed` | 警告 | 文字起こしの結果をまとめられませんでした | 録音は無事です。以前の文字起こしがあれば、それを表示しています | 「再試行」を押してください |
 | `transcript_version_rejected` | 警告 | この文字起こしは、保存時と内容が一致しないため表示できません | 録音は無事です | 「再文字起こし」で作り直してください |
 | `export_insufficient_space` | 警告 | 書き出しに必要な空き容量が足りません | 録音は無事です | 不要なデータを削除してから、もう一度お試しください |
@@ -520,7 +521,7 @@ public struct ProblemPresentation: Equatable, Sendable {
 | `deletion_incomplete` | 警告 | 削除を最後まで完了できませんでした | ほかの会議の録音は無事です。この会議は一覧から消えています | 次にアプリを開いたときに、残りを自動で削除します |
 | `notifications_denied` | お知らせ | 通知が許可されていません | 録音に影響はありません | 録音の中断を通知で知りたい場合は、「設定」アプリで通知を許可してください |
 
-- `storage_critical` は録音中に出す。録音の開始の前（同意確認の画面の段階 2）には、この 3 点を使わず §4.2 の文を使う（「録音は続いています」が当てはまらないため）。
+- `storage_critical` は録音中に出す。録音の開始の前（同意確認の画面の段階 2）には、この 3 点を使わず §4.2 の文を使う（開始の前には、守る録音も保存できなくなる新しい音声もないため）。「録音は続いています」とは書かない（中断中に `recording_interrupted` と並んで出ることがあるため）。
 
 ---
 
@@ -719,6 +720,20 @@ nonisolated struct RecordingActivityAttributes: ActivityAttributes {
     }
 }
 
+/// start・end のたびに進める番号。start が await の後に、自分より新しい start・end がなかったかを確かめる
+nonisolated final class PresenterGeneration: Sendable {
+    private let value = Atomic<UInt64>(0)
+
+    /// 番号を 1 つ進め、進めた後の値を返す
+    func advance() -> UInt64 {
+        value.wrappingAdd(1, ordering: .sequentiallyConsistent).newValue
+    }
+
+    func isCurrent(_ generation: UInt64) -> Bool {
+        value.load(ordering: .sequentiallyConsistent) == generation
+    }
+}
+
 /// Live Activity の表示（RecordingStatusPresenting の本番の実装）。
 /// Activity は Sendable ではないので保持しない。更新と終了は、そのつど OS から一覧を取り直して行う
 nonisolated struct LiveActivityPresenter: RecordingStatusPresenting {
@@ -726,6 +741,7 @@ nonisolated struct LiveActivityPresenter: RecordingStatusPresenting {
     static let staleAfterSeconds: TimeInterval = 90
 
     private let clock: any WallClock
+    private let generation = PresenterGeneration()
 
     init(clock: any WallClock) {
         self.clock = clock
@@ -733,13 +749,21 @@ nonisolated struct LiveActivityPresenter: RecordingStatusPresenting {
 
     func start(_ content: LockScreenContent) async -> Bool {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return false }
+        let mine = generation.advance()
         // 前のプロセスが残した表示があれば、先に終わらせる
-        await end()
+        await endActivities()
+        // 終わらせている間に、録音の停止（end）か新しい start が来ていたら、この start は古い。表示を作らない
+        guard generation.isCurrent(mine) else { return false }
         do {
             // pushType は nil（Push を使わない。アプリ自身が開始・更新する）
-            _ = try Activity.request(
+            let activity = try Activity.request(
                 attributes: RecordingActivityAttributes(), content: makeContent(content), pushType: nil,
             )
+            // 作っている間に end が来ていたら、その end の一覧に入らなかった可能性があるので、自分で終わらせる
+            guard generation.isCurrent(mine) else {
+                await activity.end(nil, dismissalPolicy: .immediate)
+                return false
+            }
             return true
         } catch {
             // 使えない（Personal Team で動かないなど）。アプリ内の表示と OS のインジケータで代える
@@ -755,6 +779,12 @@ nonisolated struct LiveActivityPresenter: RecordingStatusPresenting {
     }
 
     func end() async {
+        // 先に番号を進め、終わらせている間に再開する古い start が表示を作らないようにする
+        _ = generation.advance()
+        await endActivities()
+    }
+
+    private func endActivities() async {
         for activity in Activity<RecordingActivityAttributes>.activities {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
@@ -787,6 +817,7 @@ nonisolated struct LiveActivityPresenter: RecordingStatusPresenting {
 | 状態の型（申し送り） | `LockScreenContent`: 状態（`recording`・`interrupted`）と経過時間（秒）だけ。**文字列の欄がない**ので、会議タイトル・本文を渡せない（SEC-PLT-07） |
 | Live Activity の値 | `RecordingActivityAttributes.ContentState`: 状態、止まった経過時間、OS の時間表示の起点の時刻（録音中だけ）。固定の属性は持たない |
 | 始める・終える | 録音の状態が `capturing` になったら `start`、`idle`・`stopping` になったら `end`。Push は使わない（`pushType` は `nil`） |
+| 古い `start` の扱い | `start` と `end` は呼ぶたびに世代番号（`PresenterGeneration`）を進める。`start` は、前の表示を終わらせる `await` の後と `Activity.request` の後に、自分の番号がまだ最新かを確かめる。`await` の間に `end`（録音の停止）か新しい `start` が来ていれば、表示を作らない（作った後なら自分で終わらせる）。停止の後に古い `start` が表示を残さない |
 | 更新の頻度（申し送り） | 契機は録音パイプラインが届けるスナップショット（`RecordingSnapshot`。§5.2）である。**状態が変わったとき**（録音中 ↔ 中断中）は直ちに更新する。録音中は、**累積サンプル数が前回の更新から 30 秒分（480,000 サンプル。初期値）進むたび**に更新し、時間表示の起点をスナップショットの値に合わせ直す。**Chunk の確定・保存の成否によらない**（保存が遅れている・失敗している段階 3 でも、録音が続いていれば更新する）。取り出しが起きない状態（中断中など）では、アプリが動ける間、注入した `Scheduler` で 30 秒ごとに同じ内容を更新し、古くなる時刻だけを延ばす（タイマーの値から経過時間を作らない。INV-08）。更新は保存の actor の I/O を待たない |
 | 古くなる時刻 | 開始と更新のたびに、`staleDate` を最後の更新の 90 秒後にする（`staleAfterSeconds`。初期値で、TST-DEV-12 で見直す）。中断中の静止した表示にも付ける。アプリが更新できない場合（サスペンド・終了・クラッシュ）にだけ古くなる |
 | 古くなった表示 | ウィジェットの `isStale` が真のとき、中断中以外の状態（録音中）なら、経過時間を出さず、「状態を更新できていません。アプリを開いて確認してください」の固定の文だけを出す。中断中なら、「中断中」の状態と中断した時点で止めた経過時間を残したまま、同じ文を加える（基本設計 §8、BD-UI-04） |
@@ -1007,7 +1038,7 @@ UI テストは、差し替えた構成でアプリを起動する（[architectu
 | 文言（§4・§6）が利用者に伝わる | 初版 | オーナーの確認。実機試験で読みにくい文を直す |
 | アプリターゲット（既定の分離が MainActor）での Store と View のビルド | 一時の Package（同じ設定）でだけ確かめた | 画面の実装 |
 | ウィジェット拡張の見た目のコード | 書いていない（ビルドしていない） | 画面の実装の最後 |
-| 2026-11-27〜29 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`・`topProblems`、§6 の `severity(of:)` の `exportAudioMissing`、§8 の `LiveActivityPresenter` の `staleDate` と起点の維持）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
+| 2026-11-27〜29 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`・`topProblems`、§6 の `severity(of:)` の `exportAudioMissing`、§8 の `LiveActivityPresenter` の `staleDate` と起点の維持・古い `start` を捨てる世代番号）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
 
 ---
 

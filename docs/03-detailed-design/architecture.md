@@ -423,8 +423,8 @@ public struct AudioTimeline: Equatable, Sendable {
 | --- | --- | --- | --- |
 | `recording` | `stopRequested(理由)` | `stop_requested` | 停止理由と検出時刻を記録 → 状態を保存 → 中断通知を取り消す → オーディオセッションを無効化 |
 | `stop_requested` | `finalizationStarted` | `finalizing` | 状態を保存 → Barrier を評価 |
-| `finalizing` | `barrierPassed` | `finalized` | 確定方式 `barrier` を記録 → 状態を保存 → 文字起こしの開始条件を評価 → 保護クラスを見直す |
-| `finalizing` | `barrierFailed` | `stop_requested` | 状態を保存（理由は Barrier の結果として別に保存する） |
+| `finalizing` | `barrierPassed`（現在の確定の試行の結果だけ。下の「Barrier の結果の対応付け」） | `finalized` | 確定方式 `barrier` を記録 → 状態を保存 → 文字起こしの開始条件を評価 → 保護クラスを見直す |
+| `finalizing` | `barrierFailed`（同上。起動時の復旧が出すものを除く） | `stop_requested` | 状態を保存（理由は Barrier の結果として別に保存する） |
 | `stop_requested` | `lossAcknowledged` | `finalized` | 確定方式 `acknowledged_loss` を記録 → 状態を保存 → 文字起こしの開始条件を評価 → 保護クラスを見直す |
 | `finalized` | `transcriptionStarted(元の版)`（元の版が現在の版と一致する） | `transcribing` | 状態を保存 |
 | `transcribed` | `transcriptionStarted(元の版)`（元の版が現在の版と一致する） | `transcribing` | 状態を保存 |
@@ -433,6 +433,7 @@ public struct AudioTimeline: Equatable, Sendable {
 
 - `stopRequested` の理由は `manual`・`interruption_unresumed`・`no_input`・`disk_full`・`write_failed`・`terminated`（FR-INT-05）。`write_failed` は保持の上限による停止のうち、原因がすべて容量の不足とは判定できない場合で、停止の手順・保持・再試行・通知の有無は `disk_full` と同じ（違うのは記録する理由と利用者への文言だけ。基本設計 [storage.md](../02-basic-design/storage.md) §6 の「停止理由」）。起動時の復旧で `recording` の会議を止める場合も同じ事象を使う（理由が `terminated` または `interruption_unresumed`）。
 - `finalizationStarted` は「末尾の Chunk の保存が終わった」と「確定待ちからの再試行」の両方で使う（どちらも `stop_requested` → `finalizing`）。
+- **Barrier の結果の対応付け:** `FinalizationService` は、`finalizationStarted` の遷移を保存するたびに確定の試行の識別子（`IDGenerator` の UUID。メモリ上だけ）を発行し、その試行の Barrier の評価の結果に持たせる。結果から作る `barrierPassed`・`barrierFailed` は、`reduce` に渡す直前に、識別子が現在の試行のものかを確かめ、違えば（前の試行の結果が遅れて届いた）捨てる。照合と `reduce` の間には `await` を置かない。続く保存（`MeetingStore` への `await`）の間に現在の試行は変わらない: 保存が成功するまでメモリ上の状態は `finalizing` のまま（[storage.md](storage.md) §5 の「確定・例外確定の保存の失敗」）なので、その間に届く `finalizationStarted` は `reduce` に拒否され、新しい試行の識別子は発行されない。照合はサービスの側で行い、`reduce` の引数と遷移の表の試験は変えない。起動時の復旧（[storage.md](storage.md) §9 の手順 6）が `finalizing` のまま残った会議を `stop_requested` に戻す `barrierFailed` は、評価の結果ではなく前のプロセスの状態を戻す事象なので、照合の対象にしない（前のプロセスの試行の結果は届かない）
 - `transcriptionStarted` は、最初の文字起こし・再文字起こし・失敗区間の再試行で共通に使う。**元の版**（開始を決めた時点で表示していた版。`meetings.current_version`。版がなければ `nil`）を持ち、`reduce` に渡した現在の版と一致するときだけ受け付ける。遅れて届いた重複の開始は、その開始が作った版（または別の開始が作った版）で現在の版が進んでいるので拒否される。失敗区間の再試行は実行番号を変えない（[transcription.md](transcription.md) §7）ので、実行番号では区別しない
 - `transcriptionCompleted` は、試行ごとに一意な識別として `merge_transcript` の**実行世代**（`processing` に入るたびに発行する UUID。失敗区間の再試行でも新しく発行する。[transcription.md](transcription.md) §5.3）で対応付ける。`reduce` に渡すのは、版の保存の取引（[transcription.md](transcription.md) §6.3 の手順 5）の中で、通知の実行世代が行の実行世代と一致し、`merge_transcript` を `succeeded` にできたときだけである。遅れて届いた古い試行・重複の完了は、この照合で取引ごと捨てられ、事象として届かない。照合を通らない経路で `transcriptionCompleted` を届けない（NS-T-04）
 - 「状態を保存」は、SQLite と `meeting.json` の両方への保存を指す。順序と失敗時の扱いは [storage.md](storage.md) §5 にある。
@@ -933,7 +934,7 @@ public enum RecordingIssue: Equatable, Sendable {
 | `RecordingIssue.noticeSchedulingFailed` | `notifications_denied` | 録音に影響はない |
 | `RecordingIssue.microphoneCloseUnconfirmed` | `microphone_close_unconfirmed` | 保存済みの分は無事。マイクを閉じたことを確かめられていない（確かめ続ける） |
 | 空き容量の段階 1 | `storage_low` | 録音は続いている |
-| 空き容量の段階 2 | `storage_critical` | 録音は続いている |
+| 空き容量の段階 2 | `storage_critical` | 保存済みの分は無事。あと約 N 分で新しい音声を保存できなくなる（中断中にも出るので、「録音は続いている」と言わない） |
 | 空き容量の段階 3（`StorageFailure` で Chunk をメモリに保持） | `chunk_unsaved` | 録音は続いている。保持中の分は終了すると失われる |
 | 物理的な限界（`disk_full`・`write_failed` で停止） | `storage_exhausted` | 停止した。保持中の分は終了すると失われる |
 | `FinalizationBlocker`（1 つ以上） | `finalization_blocked` | 欠けている範囲を示す |
@@ -944,7 +945,7 @@ public enum RecordingIssue: Equatable, Sendable {
 | DB を退避して作り直し、照合でハッシュの合わない Chunk・ハッシュの記録を読めない Chunk・作り直した会議で隔離した書きかけのどれかが 1 件以上（件数は復旧の結果の 3 つの数の和。[storage.md](storage.md) §9） | `database_rebuilt_damaged` | 「録音は無事」と言わない。傷んだ Chunk・復元できなかった書きかけ（件数を示す）が見つかった。残りは無事 |
 | エンジンの可否が `available` 以外 | `engine_unavailable` | 文字起こしを使えないことは、録音に影響しない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない） |
 | 文字起こしの延期（高温・低電力・録音中） | `transcription_deferred` | 録音は無事 |
-| `transcribe_chunk` が `failed` | `transcription_segment_failed` | 録音は無事。その区間は再試行できる |
+| `transcribe_chunk` が `failed` | `transcription_segment_failed` | 文字起こしの失敗は、録音を変えない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない）。その区間は再試行できる |
 | `merge_transcript` が `failed` | `merge_failed` | 録音は無事。以前の版を表示している |
 | 版のファイルの照合の失敗・`ExportFailure.transcriptVersionRejected` | `transcript_version_rejected` | 録音は無事。再文字起こしで作り直せる |
 | `ExportFailure.insufficientSpace` | `export_insufficient_space` | 録音は無事 |

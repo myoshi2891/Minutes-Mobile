@@ -269,10 +269,12 @@ enum ShareItem {
     /// メモリ上のデータ（緊急書き出しで、一時ファイルを作れない場合）
     case data(Data, typeIdentifier: String, suggestedName: String)
 
-    var activityItem: Any {
+    /// 共有シートの項目。一時ファイルもメモリ上のデータも NSItemProvider にそろえ、UIActivityItemsConfiguration に包む
+    var itemProvider: NSItemProvider {
         switch self {
         case let .file(url):
-            return url
+            // 種類を拡張子から決められなければ、URL そのものを渡す
+            return NSItemProvider(contentsOf: url) ?? NSItemProvider(object: url as NSURL)
         case let .data(bytes, typeIdentifier, suggestedName):
             let provider = NSItemProvider()
             provider.suggestedName = suggestedName
@@ -293,9 +295,10 @@ struct ActivityShareSheet: UIViewControllerRepresentable {
     let onFinish: (Bool) -> Void
 
     func makeUIViewController(context _: Context) -> UIActivityViewController {
-        let controller = UIActivityViewController(
-            activityItems: items.map(\.activityItem), applicationActivities: nil,
-        )
+        // NSItemProvider を activityItems に直接渡す形は、共有先がデータを受け取れることを確かめていない。
+        // 項目の提供元を扱う UIActivityItemsConfiguration（iOS 14 以降）に包んで渡す
+        let configuration = UIActivityItemsConfiguration(itemProviders: items.map(\.itemProvider))
+        let controller = UIActivityViewController(activityItemsConfiguration: configuration)
         controller.completionWithItemsHandler = { _, completed, _, _ in
             onFinish(completed)
         }
@@ -309,6 +312,7 @@ struct ActivityShareSheet: UIViewControllerRepresentable {
 | 決めたこと（申し送り） | 内容 |
 | --- | --- |
 | 包む部品 | `ActivityShareSheet`（`UIViewControllerRepresentable`）。`ShareLink` は使わない（BD-UI-08。静的解析の `no_share_link`） |
+| 項目の渡し方 | 一時ファイル（`ShareItem.file`）もメモリ上のデータ（`ShareItem.data`）も `NSItemProvider` にし、`UIActivityItemsConfiguration(itemProviders:)` に包んで `UIActivityViewController(activityItemsConfiguration:)` で出す（`NSItemProvider` を `activityItems` に直接渡さない）。共有先が受け取れること・完了の通知が届くことは実機で確かめるまで保証しない（§10.4） |
 | 完了の受け取り方 | `UIActivityViewController.completionWithItemsHandler` で受け取る。完了でも取り消しでも `onFinish` を呼び、`ExportStore` が `ExportService.finish(exportId:)` を呼ぶ |
 | 入口 | 共有シートを出すのは、`ExportStore` の 1 か所だけである（警告と後始末を必ず通す） |
 | 完了が届かない場合 | アプリが終了すると届かない。次の起動の復旧で `tmp/export/` を丸ごと消す（§6） |
@@ -519,7 +523,7 @@ public struct ExportManifest: Equatable, Sendable, Codable {
         case verified
         /// 保存時のハッシュと合わない（中身はそのまま入れている）
         case hashMismatch = "hash_mismatch"
-        /// 保存時のハッシュの記録がなく、比べられない（位置の分からない録音で、記録を読めなかったもの）
+        /// 保存時のハッシュの記録がなく、比べられない（位置の分からない録音で記録を読めなかったもの、緊急書き出しの未保存の Chunk）
         case unverified
     }
 
@@ -529,7 +533,7 @@ public struct ExportManifest: Equatable, Sendable, Codable {
         /// 会議全体での開始サンプル。null は「位置の分からない録音」（storage.md §9 の照合 d）で、欠落（omissions）とは別である
         public var startSample: Int64?
         public var sampleCount: Int
-        /// 保存時の値（ハッシュの記録）。記録がない・読めない（位置の分からない録音だけに起こる）なら null
+        /// 保存時の値（ハッシュの記録）。記録がない・読めない（位置の分からない録音、または緊急書き出しの未保存の Chunk。§7）なら null
         public var sha256: SHA256Digest?
         /// 書き出した WAV のバイト列の値。受け取った側は、展開した WAV をこの値で確かめる（転送の後の改変を見つける）。
         /// 手順 6 の 1 回目の読みで計算する（手順 8 の 2 回目の値と違えば中止するので、アーカイブに入れたバイト列の値と同じ）。
@@ -580,6 +584,28 @@ public struct ExportManifest: Equatable, Sendable, Codable {
         public var startSample: Int64?
         public var sampleCount: Int64?
         public var reason: OmissionReason
+
+        private enum CodingKeys: String, CodingKey {
+            case sequenceNo, startSample, sampleCount, reason
+        }
+
+        /// Chunk と同じく、startSample・sampleCount は欄を必ず書き、nil は明示の null にする
+        /// （受け取った側が「欄がない」と「長さ・位置が分からない」を取り違えない）
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(sequenceNo, forKey: .sequenceNo)
+            if let startSample {
+                try container.encode(startSample, forKey: .startSample)
+            } else {
+                try container.encodeNil(forKey: .startSample)
+            }
+            if let sampleCount {
+                try container.encode(sampleCount, forKey: .sampleCount)
+            } else {
+                try container.encodeNil(forKey: .sampleCount)
+            }
+            try container.encode(reason, forKey: .reason)
+        }
     }
 
     public var formatVersion: Int
@@ -597,6 +623,32 @@ public struct ExportManifest: Equatable, Sendable, Codable {
     public var omissions: [Omission]
     public var gaps: [MeetingDocument.GapRecord]
     public var routes: [MeetingDocument.RouteRecord]
+
+    private enum CodingKeys: String, CodingKey {
+        case formatVersion, appVersion, meetingId, title, startedAt, totalSamples, totalSamplesIsPartial
+        case finalizationMode, chunks, omissions, gaps, routes
+    }
+
+    /// finalizationMode は欄を必ず書き、nil（確定待ち）は明示の null にする（Chunk と同じ理由）
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(formatVersion, forKey: .formatVersion)
+        try container.encode(appVersion, forKey: .appVersion)
+        try container.encode(meetingId, forKey: .meetingId)
+        try container.encode(title, forKey: .title)
+        try container.encode(startedAt, forKey: .startedAt)
+        try container.encode(totalSamples, forKey: .totalSamples)
+        try container.encode(totalSamplesIsPartial, forKey: .totalSamplesIsPartial)
+        if let finalizationMode {
+            try container.encode(finalizationMode, forKey: .finalizationMode)
+        } else {
+            try container.encodeNil(forKey: .finalizationMode)
+        }
+        try container.encode(chunks, forKey: .chunks)
+        try container.encode(omissions, forKey: .omissions)
+        try container.encode(gaps, forKey: .gaps)
+        try container.encode(routes, forKey: .routes)
+    }
 }
 ```
 
@@ -612,7 +664,8 @@ public struct ExportManifest: Equatable, Sendable, Codable {
 | `routes` | 入力経路の履歴（種別・sample rate・チャンネル数・理由）。機器の名前は、アプリが記録していないので入らない |
 
 - 欄の順序を固定して符号化する（`PersistedJSON.encode`）。同じ内容から、同じバイト列になる。
-- `chunks` の `startSample`・`sha256` は、値がなくても欄を省かず、`null` を書く。合成された `Codable` は `nil` の欄を省くので、`ExportManifest.Chunk` は `encode(to:)` を自分で書き、この 2 つの欄を `encodeNil(forKey:)` で書く（`PersistedJSON.encode` の実装によらない。§10.1 の 22 で、目録の JSON に 2 つの欄が `null` として現れることを確かめる）。
+- `chunks` の `startSample`・`sha256`、`omissions` の `startSample`・`sampleCount`、目録の `finalizationMode` は、値がなくても欄を省かず、`null` を書く。合成された `Codable` は `nil` の欄を省くので、`ExportManifest`・`ExportManifest.Chunk`・`ExportManifest.Omission` は `encode(to:)` を自分で書き、これらの欄を `encodeNil(forKey:)` で書く（`PersistedJSON.encode` の実装によらない。§10.1 の 13・22 で、目録の JSON にこれらの欄が `null` として現れることを確かめる）。
+- 緊急書き出し（§7）の目録では、未保存の Chunk は保存時のハッシュの記録を持たないので、`sha256` は `null`、`exportedSHA256` は書き出した WAV のバイト列の値、`verification` は `unverified` にする。
 - 受け取った側は、`chunks` の SHA-256 と、展開した WAV のハッシュを比べて、改変の有無を確かめられる。`verification` が `hash_mismatch` の Chunk は、保存時と内容が違うことを示す。
 - 目録には会議のメタデータ（D3）が入る。書き出しは利用者の意思なので含める（基本設計 §10）。文字起こしの本文（D2）は入れない。
 
@@ -805,7 +858,7 @@ public enum WAVImage {
 | --- | --- |
 | 1 | `RecordingService` から、メモリに保持している未保存の Chunk（連番・開始サンプル・PCM）の写しを受け取る（[storage.md](storage.md) §7）。**保持は解放しない** |
 | 2 | Chunk ごとに `WAVImage.file(of:)` で WAV のバイト列にする（確定のときと同じヘッダ） |
-| 3 | 1 件なら WAV、複数なら ZIP にする。ZIP の中身は、`manifest.json`（未保存の Chunk の連番・開始サンプル・サンプル数。`omissions` ではなく `chunks` に入れ、SHA-256 はこの WAV のもの）と `mic/{連番}.wav` |
+| 3 | 1 件なら WAV、複数なら ZIP にする。ZIP の中身は、`manifest.json`（未保存の Chunk の連番・開始サンプル・サンプル数。`omissions` ではなく `chunks` に入れる。書き出した WAV のハッシュは `exportedSHA256` に書き、保存時のハッシュの記録がないので `sha256` は `null`・`verification` は `unverified` にする。§4.2）と `mic/{連番}.wav` |
 | 4 | 一時のディレクトリ（§3.1 の手順 3）を作れていれば、`tmp/export/{meetingId}/{exportId}/` に書いて同期し、URL を共有シートへ渡す（事前の空き容量の確認はしない。§3.1） |
 | 5 | **一時のディレクトリを作れない・一時ファイルを書けない・同期できない場合**（容量の枯渇・権限など）は、作りかけの一時ファイルを消し、メモリ上のバイト列を、`ShareItem.data` として共有シートへ直接渡す（下の表） |
 | 6 | 共有の完了・取り消しの後も、メモリ上の保持と未保存の記録は消さない（端末内の保存に成功するまで、Barrier は通らない。[storage.md](storage.md) §6） |
@@ -932,14 +985,14 @@ public enum TranscriptLine {
 | 10 | 連結した録音（結合） | 全体のサンプル数が計画と一致し、`AVAudioFile` で開けること。欠落した区間が無音であること | FR-EXP-01 |
 | 11 | 完全性（結合） | Chunk を 1 バイト変えてから書き出す。警告が出て、目録に印が付くこと。版のファイルを変えると、文字起こしの書き出しが拒否されること | SEC-INT-01・03 |
 | 12 | 未保存の Chunk がある会議（結合） | 案内が出ること。ZIP に未保存の Chunk が入らず、目録の `omissions` に入ること。連結した録音で、その区間が無音になること | FR-EXP-01 |
-| 13 | 長さの分からない欠落（結合） | 連結した録音が作られず、理由が出ること。録音一式は作れ、目録に長さ `null` で入ること。文字起こしが長さを書かないこと | FR-EXP-01 |
+| 13 | 長さの分からない欠落（結合） | 連結した録音が作られず、理由が出ること。録音一式は作れ、目録に長さ `null` で入ること（目録の JSON に `omissions` の `sampleCount` の欄が省かれずに `null` として現れる）。文字起こしが長さを書かないこと | FR-EXP-01 |
 | 14 | 一時ファイル（結合） | 完了・取り消し・失敗・中止のそれぞれで、`tmp/export/` に何も残らないこと。起動時の復旧で消えること | SEC-DAT-06 |
 | 15 | 削除との関係（結合） | 削除を始めた会議の書き出しが拒否されること。書き出し中の会議を削除すると、中止の完了の後に `tmp/export/{meetingId}/` が消え、ほかの会議の一時ファイルが残ること | TST-SEC-05 |
 | 16 | 容量（結合） | 緊急書き出し以外の種類で、空き容量が足りないとき、作成を始めずに `insufficientSpace` を返すこと | FR-EXP-01 |
-| 17 | 緊急書き出し（結合） | 書き込みを失敗させてメモリに保持させ、書き出した WAV が再生できること。保持が解放されないこと。次の 3 つのそれぞれで `insufficientSpace`・`storage` を返さずにメモリ上のデータの経路になり、一時ファイルが残らないこと: ①一時のディレクトリの作成の失敗、②一時ファイルの書き込みの失敗、③一時ファイルの同期の失敗（どれも `FaultInjectingFileSystem`）。あわせて、空き容量が予備（200 MB）より少ない（`FixedFreeSpace` で 199 MB）だけで書き込みは成功する場合は、事前の確認をせずに一時ファイルの経路で渡し、`insufficientSpace` を返さないこと | TST-SAV-04 |
+| 17 | 緊急書き出し（結合） | 書き込みを失敗させてメモリに保持させ、書き出した WAV が再生できること。保持が解放されないこと。次の 3 つのそれぞれで `insufficientSpace`・`storage` を返さずにメモリ上のデータの経路になり、一時ファイルが残らないこと: ①一時のディレクトリの作成の失敗、②一時ファイルの書き込みの失敗、③一時ファイルの同期の失敗（どれも `FaultInjectingFileSystem`）。あわせて、空き容量が予備（200 MB）より少ない（`FixedFreeSpace` で 199 MB）だけで書き込みは成功する場合は、事前の確認をせずに一時ファイルの経路で渡し、`insufficientSpace` を返さないこと。複数の Chunk の ZIP の目録で、各 Chunk の `exportedSHA256` が書き出した WAV のハッシュと一致し、`sha256` が `null`・`verification` が `unverified` であること | TST-SAV-04 |
 | 20 | 連結した録音の注記 | `ICMT` の本文の長さが偶数・奇数のそれぞれで、§2 の表のバイト配置（詰め物の有無）になること。RIFF の大きさがファイル全体 − 8 と一致し、`data` が 44 バイト目から始まること。上限の判定が注記の長さ（詰め物を含む）で変わること。ASCII 以外の本文を拒否すること | FR-EXP-01、SEC-INT-01 |
 | 21 | スナップショット（結合） | §3.4 の試験の行 | FR-EXP-01 |
-| 22 | 位置の分からない録音（結合） | ヘッダの検証に通る開始位置が不明な Chunk（ハッシュの記録あり・なしの 2 通り）が、録音一式に `mic/{連番}.wav` として入り、目録の `chunks` に開始サンプル `null`（記録なしでは SHA-256 も `null`・`unverified`）で載り（目録の JSON に `startSample`・`sha256` の欄が省かれずに `null` として現れる）、`omissions` に入らないこと。開始位置が分かっている Chunk の開始サンプルが数値のままであること。連結した録音には入らないこと。ヘッダの検証に通らないものは `omissions` に入ること | FR-EXP-01 |
+| 22 | 位置の分からない録音（結合） | ヘッダの検証に通る開始位置が不明な Chunk（ハッシュの記録あり・なしの 2 通り）が、録音一式に `mic/{連番}.wav` として入り、目録の `chunks` に開始サンプル `null`（記録なしでは SHA-256 も `null`・`unverified`）で載り（目録の JSON に `startSample`・`sha256` の欄が省かれずに `null` として現れる）、`omissions` に入らないこと。開始位置が分かっている Chunk の開始サンプルが数値のままであること。連結した録音には入らないこと。ヘッダの検証に通らないものは `omissions` に入ること。確定待ちの会議の目録で、`finalizationMode` の欄が省かれずに `null` として現れること | FR-EXP-01 |
 | 23 | 文字起こしの書き出しと Chunk の傷み（結合） | ハッシュが合わない Chunk がある会議で、文字起こしの書き出しが Chunk を読まず、`export_integrity_warning` も続けるかの確認も出さずに完了すること。版のファイルを変えると拒否されること | FR-EXP-02、SEC-INT-03 |
 | 18 | 古い応答（単体） | 前の書き出し ID の進み具合・完了が、`ExportStore` に捨てられること | TST-GEN-05 |
 | 19 | UI テスト: 警告 | 警告を了承しないと、共有シートが出ないこと | FR-EXP-03 |
@@ -957,8 +1010,8 @@ public enum TranscriptLine {
 
 | 項目 | 結果 |
 | --- | --- |
-| ビルド（Mac） | `MinutesDomain/Export/` と `ArchiveWriter` が、Swift 6.4.2・Swift 6 言語モード・警告をエラーとして扱う設定でビルドできた |
-| ビルド（iOS） | `ActivityShareSheet`・`ShareItem` を、iOS 27.2 SDK に対してビルドできた |
+| ビルド（Mac） | `MinutesDomain/Export/` と `ArchiveWriter` が、Swift 6.4.2・Swift 6 言語モード・警告をエラーとして扱う設定でビルドできた（2026-11-29 に足した `ExportManifest`・`ExportManifest.Omission` の `encode(to:)` はビルドしていない） |
+| ビルド（iOS） | `ActivityShareSheet`・`ShareItem` を、iOS 27.2 SDK に対してビルドできた（`UIActivityItemsConfiguration` に包む形は 2026-11-29 に変えた版で、型の検査だけを行った。§10.4） |
 | テスト | 書き出しに関わる 9 件が通った（ZIP のヘッダ、上限、ファイル名、連結の計画 2 件、文字起こしの書式、WAV のバイト列、CRC-32、アーカイブの書き込み）。一時の Package の全体では 87 件 |
 | ZIP の展開 | 2 つのエントリ（目録と 1 つの WAV）を持つアーカイブを作り、macOS の `/usr/bin/unzip` で展開できた。展開したファイルの内容は、元と一致した。同じ入力から 2 回作ったアーカイブは、同じバイト列だった |
 | CRC-32 | zlib の `crc32` が、既知の値（`123456789` → `CBF43926`）を返した |
@@ -978,7 +1031,7 @@ public enum TranscriptLine {
 | 自作の ZIP が、Windows と iOS の標準機能でも展開できる | macOS の `unzip` で確かめる | Windows のエクスプローラーと、iOS の「ファイル」アプリで展開する（リリース前） |
 | 共有シートの完了・取り消しが届く | `onFinish` から後始末までを単体で確かめる | 実機で、保存・AirDrop・取り消しのそれぞれの後に、`tmp/export/` が空であること |
 | 大きなファイル（120 分の録音一式は約 220 MiB）を、共有先が受け取れる | — | 実機（TST-DEV-09 と合わせて） |
-| メモリ上のデータを、共有先が受け取れる | `ShareItem.data` のビルドだけ | 実機で、容量を埋めた状態から緊急書き出しを行い、受け取れる共有先を記録する（TST-DEV-06 と合わせて） |
+| メモリ上のデータ・一時ファイルを `UIActivityItemsConfiguration` に包んで渡したとき、共有先が受け取れ、完了・取り消しの通知が届く | `ShareItem` のビルドだけ | 実機で、容量を埋めた状態から緊急書き出しを行い、受け取れる共有先を記録する（TST-DEV-06 と合わせて） |
 
 ---
 

@@ -637,7 +637,7 @@ public struct MeetingDocument: Equatable, Sendable, Codable {
 
 | 表 | 補足 |
 | --- | --- |
-| `meetings` | `waiting_reason` は文字起こしを待っている理由（[transcription.md](transcription.md) §8）。`deletion_requested_at` が DB の中の墓標（§10）。`protection_state` は §8 |
+| `meetings` | `waiting_reason` は文字起こしを待っている理由（[transcription.md](transcription.md) §8）。値 `rebuild_hold` は DB の作り直しの保留（基本設計 §3.1・§8 の手順 2）で、§9 の照合 a が付け、外すのは利用者の再開の指示だけである（[transcription.md](transcription.md) §8.1）。開始条件の評価はこの値を上書きしない。`deletion_requested_at` が DB の中の墓標（§10）。`protection_state` は §8 |
 | `audio_chunks` | `sha256` は保存時の値（ハッシュの記録と同じ値）。隔離した書きかけ（`quarantined`）の行は `sha256` が `NULL`、サンプル数が 0。`vad_permille` は VAD の割合を 1,000 倍した整数。`start_sample` が `NULL` の行は開始位置が不明で、`file_state` は `invalid` である（DB に行のない WAV を、開始サンプルを読めるハッシュの記録なしで復旧が登録した行。§9 の照合 d）。総サンプル数の計算に使わない |
 | `chunk_conflicts` | `kind` は `different_content`（同じ連番で内容の異なる Chunk）・`record_mismatch`（既存のハッシュの記録と合わない。SHA-256 が同じで開始サンプルだけが違う場合を含む。§4.4）・`record_unreadable`（既存の記録が読めない）・`record_missing`（正式名の WAV があり、記録がない）。主キーにより、同じ競合を何度記録しても 1 行である |
 | `unsaved_chunks` | 書き込めずにメモリへ保持した Chunk（§7）。保存に成功したら、Chunk の登録と同じ取引で消す。`attempt_no` は actor がその記録の書き込みごとに発行する試行の連番で、範囲の更新は `INSERT … ON CONFLICT DO UPDATE … WHERE excluded.attempt_no > unsaved_chunks.attempt_no` で行う（後から完了した古い試行が、新しい範囲を戻さない。§5.1）。**登録で行を消した後も古い試行を拒否するため、書き込みは `INSERT … SELECT … WHERE NOT EXISTS (SELECT 1 FROM audio_chunks WHERE meeting_id = ?1 AND sequence_no = ?2)` の形にし、同じ取引の中で、その連番の `audio_chunks` の行（登録と同じ取引で作られ、消えない境界）があれば書かない** |
@@ -705,7 +705,8 @@ public enum Migrator {
 | --- | --- |
 | 接続 | 1 本だけ。`MeetingStore`（actor）が持つ（§4.2）。読み取り専用の別の接続は作らない（削除の後の切り詰めを、ほかの接続に妨げられないため。§10） |
 | 開くときのフラグ | `READWRITE`・`CREATE`・`FULLMUTEX`・`EXRESCODE`（拡張コードを返す）・`FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION` |
-| PRAGMA | `journal_mode = WAL`、`foreign_keys = ON`、`synchronous = NORMAL`、`secure_delete = ON`（開いた直後に毎回設定する） |
+| PRAGMA | `journal_mode = WAL`、`foreign_keys = ON`、`synchronous = FULL`、`fullfsync = ON`、`secure_delete = ON`（開いた直後に毎回設定する） |
+| 取引の耐久性 | WAL の `synchronous = FULL` は、コミットのたびに WAL を同期する（電源断でも確定済みの取引を失わない）。`fullfsync = ON` で、その同期を `F_FULLFSYNC` にする（既定は off。off の `fsync` は媒体まで書き出すとは限らず、`F_FULLFSYNC` で置き換える `meeting.json` より弱い）。`fullfsync` が on なら `checkpoint_fullfsync` は意味を持たない。こうして §5 の「①DB の取引 → ②`meeting.json`」の順で、②を公開した時点で①は媒体にある（電源断の後に `meeting.json` が DB より新しくなり、§9 の手順 4 が新しい `meeting.json` を古い DB の状態で書き直すことを防ぐ）。出典: [SQLite: PRAGMA synchronous・fullfsync・checkpoint_fullfsync](https://sqlite.org/pragma.html)（確認日 2026-11-29） |
 | 版の記録 | `schema_version`（適用済みの番号と適用日時）。`PRAGMA user_version` は使わない |
 | 番号 | 1 から連番。**いちど出荷した移行の中身は変えない。** 変更は新しい番号の移行として足す |
 | 適用 | 番号順に、1 つの移行を 1 取引で適用する。途中で失敗したら、その移行は取り消される |
@@ -1216,7 +1217,7 @@ Chunk の登録（1 取引）:
 
 | 規則 | 内容 |
 | --- | --- |
-| 原則 | **①DB の取引 → ②`meeting.json` の原子的な置き換え**。①の後・②の前に落ちた場合は、次の起動の照合（§9 の手順 4）で、DB の状態を `meeting.json` に書き直す（DB が正しい間は DB を正とする） |
+| 原則 | **①DB の取引 → ②`meeting.json` の原子的な置き換え**。①の後・②の前に落ちた場合は、次の起動の照合（§9 の手順 4）で、DB の状態を `meeting.json` に書き直す（DB が正しい間は DB を正とする）。①のコミットは戻った時点で媒体まで書き出されている（§3.4 の取引の耐久性）ので、②の後の電源断で①だけが失われ、`meeting.json` が DB より新しくなることはない |
 | 例外 1（会議の作成） | ①会議ディレクトリを作る → ②`meeting.json` を書く → ③DB の行を作る。③の前に落ちた場合は、ディレクトリと `meeting.json` だけが残り、起動時の照合が「音声が 1 サンプルもない会議」として片付ける（§9） |
 | 例外 2（失敗区間の再試行の実行番号） | DB の取引より前に `meeting.json` へ書く。再文字起こしの開始では、DB の取引より前に `meeting.json` から消す（[transcription.md](transcription.md) §7） |
 | 例外 3（削除要求） | DB の外の削除要求（`tombstones/`）を先に作り、続けて DB の墓標を記録する（§10） |
@@ -1344,8 +1345,8 @@ Barrier は純粋関数で、I/O を持たない。入力（`ChunkInspection` �
 | --- | --- | --- |
 | 1 | 停止の並び（[recording.md](recording.md) §5.2）の最後で、会議が `stop_requested` になる | `stopRequested(理由)` |
 | 2 | メモリ上に未保存の Chunk があれば、古い順に保存を再試行する（§4.4 の手順。成功したものは件数から除く） | — |
-| 3 | `finalizing` にして保存する | `finalizationStarted` |
-| 4 | 全 Chunk を検査し（§6.1）、Barrier を評価する。結果をログ `barrier_evaluated` に出す | — |
+| 3 | `finalizing` にして保存する。確定の試行の識別子を発行する（[architecture.md](architecture.md) §5.1 の「Barrier の結果の対応付け」） | `finalizationStarted` |
+| 4 | 全 Chunk を検査し（§6.1）、Barrier を評価する。結果に試行の識別子を持たせ、ログ `barrier_evaluated` に出す。**5a・5b へ進む前に、識別子が現在の試行のものかを確かめ、違えば結果を捨てる**（照合と `reduce` の間に `await` を置かない。保存を待つ間に試行が変わらない理由は [architecture.md](architecture.md) §5.1） | — |
 | 5a | 通過: 確定方式 `barrier` を記録して `finalized` にする | `barrierPassed` |
 | 5b | 不成立: `stop_requested` に戻し、理由の一覧（`FinalizationBlocker`）を確定待ちの画面へ渡す | `barrierFailed` |
 | 6 | （5b の後）利用者が「再試行」を選んだら手順 2 へ戻る。「欠落を承知して確定」を選んだら手順 7 へ | — |
@@ -1578,7 +1579,7 @@ public protocol ProtectionCoordinating: Sendable {
 | 4 | 会議を照合する | 下の「照合」。`transcribing`・`transcribed` の会議は、状態を DB と `meeting.json` で比べて `meeting.json` を書き直す。DB を作り直した会議では、加えて版のファイルの索引を戻す（照合の h） |
 | 5 | `recording` のまま残っていた会議を `stop_requested` にする | 事象 `stopRequested`。理由は、長さと終了時刻が「不明」で再開しなかった空白区間（照合の g が閉じたもの。`pendingInterruption` から作ったものを含む）が永続データにあれば `interruption_unresumed`、なければ `terminated`（手順 4 と 5 の間で落ちても、次の起動で同じ理由になる）。検出時刻は起動の時刻 |
 | 6 | `stop_requested`・`finalizing` の会議の Barrier を評価し、通れば `finalized` にする | §6.2 の手順 3〜5（メモリ上の未保存は 0 件）。通らなければ確定待ちとして残す。`finalizing` のまま残っていた会議は、先に `barrierFailed` で `stop_requested` に戻してから評価する |
-| 7 | `processing` のジョブを回収し、`transcribing` の会議の不足したジョブを作る | [transcription.md](transcription.md) §5 |
+| 7 | `processing` のジョブを回収し、`transcribing` の会議の不足したジョブを作る。作り直しの保留（`rebuild_hold`）のある会議はジョブを作らず、実行もしない | [transcription.md](transcription.md) §5.4 |
 | 8 | 書き出しの一時ファイルを削除する | [export.md](export.md) §6 |
 | 9 | 保留中の保護クラスの切り替えを行う | §8（保護データを読めるときだけ） |
 
@@ -1590,7 +1591,7 @@ public protocol ProtectionCoordinating: Sendable {
 
 | 順 | 処理 |
 | --- | --- |
-| a | `meeting.json` を読んで検証する。読めなければ「読めない会議」として記録し、この会議の残りの手順を行わない（ファイルは変えない）。DB に行がなければ、`meeting.json` から行を作る（`tombstones/` に記録がある会議は作らない） |
+| a | `meeting.json` を読んで検証する。読めなければ「読めない会議」として記録し、この会議の残りの手順を行わない（ファイルは変えない）。DB に行がなければ、`meeting.json` から行を作る（`tombstones/` に記録がある会議は作らない）。`meeting.json` が `transcribing` を記録していれば、同じ取引で `waiting_reason` を `rebuild_hold` にする（作り直しの保留。照合のやり直しで、既にある行の保留は外さない。基本設計 §3.1・§8 の手順 2） |
 | b | `mic/` を一覧する。`{連番}.sha256.json.tmp` と、会議ディレクトリの `meeting.json.g*.tmp`（§5.1）は削除する（記録として扱わない） |
 | c | 先に、会議の `quarantine/` の `part-{連番}.wav.part` を一覧し、その連番の行が DB にないものを `quarantined` として登録し、`meeting.json` の `quarantinedSequences` にない連番を足す（DB を作り直した場合と、前の復旧が隔離の rename の後・登録の前に終わった場合の両方。行がある連番は変えない）。そのうえで、書きかけ（`{連番}.wav.part`）を、連番の小さい順に救済する（下の「書きかけの救済」）。どちらも Barrier の評価（手順 6）より前に行うので、隔離した連番を欠いたまま確定しない |
 | d | 正式名のファイルがあり DB に行がないものを、検査（§6.1 の順 2〜5）のうえで登録する。**開始サンプルは、同じ連番のハッシュの記録の `startSample` を使う**（§3.2。前の Chunk のファイルから求めない）。記録がない・読めない・`startSample` を持たない場合は、開始位置を不明（`start_sample` が `NULL`）として `invalid` で登録し（`register` とは別の入口 `ChunkTable.registerWithUnknownStart`: 1 取引で、`start_sample` を `NULL`・`file_state` を `invalid` にして行を作り、`total_samples` を更新しない。`ChunkRow.startSample` は seal の経路では常に分かっているので、`register` は変えない）、その連番を「位置の分からない録音」として復旧の結果に数え（[ui.md](ui.md) §4.7）、Barrier の不成立の理由にする（位置を推定しない）。DB を作り直した場合は、WAV のない連番もハッシュの記録があれば、記録の開始サンプルとサンプル数で行を作って `missing` にする（記録は WAV と別のファイルなので、WAV が失われても失われた音声の位置を示せる） |
@@ -1750,7 +1751,7 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | 11 | Chunk の確定（原子性） | 6 つの段のそれぞれで失敗を注入し、正式名のファイルが「ない」か「完全」であること、再試行で保存できること | TST-SAV-01 |
 | 12 | 既存のハッシュの記録 | 記録だけがある状態で確定する。一致なら記録が変わらず登録される。不一致なら記録が変わらず `hash_mismatch` と競合が残る。正式名の WAV と読めない記録がある状態で確定すると、WAV も記録も変わらず（rename しない）、同じ内容なら行のない場合だけ `invalid` で登録されて `record_unreadable` が残り、異なる内容なら隔離されて `different_content` が残ること。正式名の WAV があり記録がない状態では、記録が作られず、既存が `invalid`、`.part` が隔離されて `record_missing` が残ること | SEC-INT-01 |
 | 13 | 未保存の保持と上限（結合） | 書き込みを失敗させ続ける。録音が止まらず件数が増え、20 件で停止になる（失敗の分類がすべて `ENOSPC`・`EDQUOT` なら `disk_full`、権限などほかの分類や混在なら `write_failed`）。失敗をやめると古い順に保存される | TST-SAV-03 |
-| 14 | 確定の手順（結合） | 停止 → Barrier → `finalized`。不成立 → 再試行 → 通過。例外確定で `lossRecord` が保存される | TST-FIN-01〜03 |
+| 14 | 確定の手順（結合） | 停止 → Barrier → `finalized`。不成立 → 再試行 → 通過。例外確定で `lossRecord` が保存される。前の確定の試行の Barrier の結果（評価を遅らせて、再試行の `finalizationStarted` の後に届かせる）が捨てられ、状態を変えないこと（[architecture.md](architecture.md) §5.1） | TST-FIN-01〜03、TST-GEN-05 |
 | 15 | 強制終了からの復旧（結合） | 録音の途中でパイプラインを捨て、復旧する。会議が `stop_requested`（理由 `terminated`）になり、書きかけが救済され、失ったサンプル数が追記していない分だけであること | TST-RCV-01 |
 | 16 | 書きかけの救済（結合） | 途中まで・奇数バイト・0 バイト・ヘッダだけの `.part`。切り詰めと隔離。末尾の Chunk を隔離した会議が `finalized` にならないこと 隔離の中断: 末尾の `.part` の隔離の rename の後・行の登録の前に落とす（`quarantine/part-{連番}.wav.part` があり、行も `quarantinedSequences` もない）。次の復旧でその連番が `quarantined` として登録され、Barrier が `quarantined` で不成立になること（隔離した Chunk を欠いたまま `finalized` にならない） | TST-RCV-02 |
 | 17 | 未保存の末尾の Chunk の喪失（結合） | 基本設計 §13 の同名の行（記録から失われた連番が検出される、短い `.part` の救済、0 サンプルの会議が残る、DB を作り直しても同じ結果）。短い `.part` の救済の登録の後も未保存の記録が残り、照合で失われた末尾が元の範囲から求まること（救済の登録が記録を消さない） 範囲の不整合: 未保存の記録の元の範囲より前から始まる WAV・後ろまで続く WAV（ヘッダが正しく、ハッシュも一致する）を登録して起動する。照合で `invalid` になり、Barrier を呼んでも `present` に戻らず `invalidHeaders` で不成立になること。再起動しても同じであること 記録だけが残る会議: 音声が 0 サンプルで、Chunk の行（`missing`）かハッシュの記録だけがある会議が、照合 i で削除されず一覧に残り、Barrier が欠落で不成立になること。どちらもない 0 サンプルの会議は削除されること | FR-SAV-05、FR-FIN-01、FR-RCV-01 |
@@ -1870,7 +1871,7 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | `meeting.json`・ハッシュの記録・DB の外の削除要求の項目と形式の版 | 3 つとも形式の版 1。`MeetingDocument`・`ChunkHashRecord`・`Tombstone` として型と検証を定義した。日時は UTC の経過ミリ秒 | §3.1・§3.2 |
 | 置換しない rename の実現方法（`FileManager` の移動か `renamex_np` か）と、競合の版のファイル名 | `renamex_np` の `RENAME_EXCL`。競合の版は `quarantine/conflict-{連番}-{SHA-256 の先頭 16 桁}.wav` | §2.1・§4.1 |
 | SQLite ラッパーの API（束縛・取引・エラー） | SQL は `StaticString`、値は 3 種の `SQLValue` の束縛、取引は `transaction`、エラーは拡張コードから `StorageFailure` に分類する | §4.2 |
-| 同期の方式と周期（§4）、段階ごとの閾値の最終値（§6） | 追記は取り出しのたび、途中の同期は 80,000 サンプルごとに `fsync`、確定時は `F_FULLFSYNC`。閾値は基本設計の初期値のまま（予備 200 MB、120 分・30 分・10 分、保持 20 Chunk） | §4.3・§7 |
+| 同期の方式と周期（§4）、段階ごとの閾値の最終値（§6） | 追記は取り出しのたび、途中の同期は 80,000 サンプルごとに `fsync`、確定時は `F_FULLFSYNC`。DB の取引は `synchronous = FULL`・`fullfsync = ON`（§3.4）。閾値は基本設計の初期値のまま（予備 200 MB、120 分・30 分・10 分、保持 20 Chunk） | §4.3・§7 |
 | `seal_pending` の解消を起こすきっかけ（ロック解除の通知・前面復帰） | 保護データを読めるようになった通知、前面への復帰、起動時の復旧の手順 9 の 3 つ。どれも `ProtectionCoordinator.review` を通す | §8 |
 | 保管の判定・保護クラスの書き込み・作業の受け付けの順序を決める持ち主の型（§7.1） | `ProtectionCoordinator`（保存ルートに 1 つの actor。protocol は `ProtectionCoordinating`）。判定から書き込みと記録の完了までを 1 つの `Task` にし、`await` の前に状態に入れて再入の割り込みを防ぐ。作業は `accept` の後に始める | §8 |
 | 会議の削除で文字起こしの中止の完了を待つ時間の上限の値（§9） | 10 秒（`deletionCancelTimeoutMs`）。書き出しの中止の完了も同じ上限。削除要求を永続化した後に待ち、過ぎたら手順 2 に進まず `deletion_incomplete` を表示して、次の起動で手順 2 から続ける | §10 |
@@ -1892,7 +1893,7 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | `isExcludedFromBackup` が、iOS の実機でも配下で真になる・キャッシュされる | Mac 上でだけ確かめた | 保存の実装（シミュレータ）と TST-DEV-08 |
 | 強制終了で失う音声が約 1 秒に収まる | 設計上の目標。OS の書き込みの扱いに依存する | TST-RCV-01・TST-DEV-05 で実測する |
 | 取り出しのたびに開いて追記する方式で、録音の処理が遅れない | 確かめていない | 録音の実装（計測値）、TST-DEV-01。遅れるなら、追記をまとめる・記述子を保持する方式に改める |
-| 5 秒ごとの `fsync` と確定時の `F_FULLFSYNC` が、電池と性能に影響しない | 確かめていない | TST-DEV-01（電池消費の記録） |
+| 5 秒ごとの `fsync`・確定時の `F_FULLFSYNC`・DB の取引ごとの `F_FULLFSYNC`（`synchronous = FULL`・`fullfsync = ON`。§3.4。録音中は約 30 秒ごとの Chunk の登録と、空白区間・経路の記録のたび）が、電池と性能に影響しない | 確かめていない | TST-DEV-01（電池消費の記録）。影響が大きければ、Chunk の登録だけの取引（`meeting.json` を書かない）を `NORMAL` に戻すかを検討する |
 | 書き込みに失敗する状況で、未保存の記録を書ける | 予備（200 MB）を残すが、容量の枯渇では DB の書き込みも失敗しうる | TST-DEV-06。書けなかった末尾の Chunk は再起動後に検出できないので、段階 3 の表示で「終了すると失われる」と示す |
 | 空き容量の値が、実際の書き込みの可否と一致する | OS の推定値である | 書き込みの失敗の捕捉を最後の防衛線にする |
 | `PRAGMA quick_check` で、壊れた DB を検出できる範囲 | 全ページの検査ではない | 壊れた DB の試験（§12.1 の 18）。読み書きの途中で `database_corrupt` が返った場合も、次の起動で退避する |

@@ -858,7 +858,8 @@ enum JobTable {
 | 実行世代 | `processing` に入るたびに、`IDGenerator` で作った UUID を行に記録する。再試行・回収・利用者の再試行のいずれでも再利用しない |
 | 実行開始（`claim`） | `pending` の行だけを書き換える（`WHERE state = 'pending'`）。書き換えた行数が 1 でなければ、実行しない |
 | 完了の通知（`complete`） | 成功・失敗・中止・時間切れのすべてで、**行が今も `processing` で、実行世代が通知のものと一致するときだけ**書き換える。一致しない通知は、結果ファイルを書かず、状態・試行回数にも反映せずに捨てて、ログ `stale_completion_dropped` を出す |
-| 照合と保存の順序 | 成功では、①実行世代が一致することを確かめる → ②結果ファイルを書く → ③`complete` で行を書き換える、を `MeetingStore`（actor）の 1 つの関数の中で続けて行う（間に `await` を置かない）。①と③の間に、別の実行開始・回収・利用者の再試行が入らない |
+| 照合と保存の順序 | 成功では、①実行世代が一致し、**中止済みの世代（§8.3 の 2）でない**ことを確かめる → ②結果ファイルを書く → ③`complete` で行を書き換える、を `MeetingStore`（actor）の 1 つの関数の中で続けて行う（間に `await` を置かない）。①と③の間に、別の実行開始・回収・利用者の再試行・録音の開始による中止が入らない。①で中止済みの世代と分かったら、結果ファイルを書かず、`succeeded` にせず、同じ関数の中で中止の通知として扱う（`complete` で分類 `SYSTEM_EXPIRED` の `pending` に戻し、試行回数を戻す。§8.3 の 3）。統合の公開（§6.3 の手順 3・4）と同じ照合である |
+| 中止済みの世代の集合の持ち方 | `TranscriptionService` が持ち、`MeetingStore` と共有する、排他で守った集合（型 `CancelledGenerations`: `Synchronization` の `Mutex` で包んだ UUID の集合。Sendable）にする。Storage と Application の両方が参照するので、型は Domain に置く（[architecture.md](architecture.md) §2.2）。`MeetingStore` は①で、`await` を挟まずにこの集合を読む。§8.3 の 3 の照合（`MeetingStore` へ渡す前）は、渡すまでの `await` の間に入った中止を見落とすので、①で繰り返す |
 | 試行回数を照合に使わない | 回数に数えない失敗の後や、利用者の再試行で回数を戻した後に、古い実行と同じ値になりうるため（同じ回数でも古い通知が捨てられることを確かめた。§11.3） |
 
 次に実行するジョブは `JobSelector.next` で選ぶ（同時に実行するのは 1 件。BD-STT-09）。
@@ -922,7 +923,7 @@ public enum JobSelector {
 | 実行番号の発番 | 「DB の最大の実行番号」と「`stt/` にある `run-*` の最大の番号」の大きい方 + 1（基本設計 §4.3）。発番したら、ジョブを作る前に `stt/run-{実行番号}/` を作る（[storage.md](storage.md) §2.2）。空のディレクトリが残っても消さない |
 | ジョブの作成 | 連番 0 から最大の連番まで、ファイルの状態が `present` の Chunk に `transcribe_chunk` を `pending` で作る。利用できない Chunk（欠番・`missing`・`hash_mismatch`・`invalid`・`quarantined`）には作らず、版のファイルの「利用できなかった Chunk」に理由を書く（§6.2） |
 | 起動時の回収 | `processing` のまま残った行に、事象 `reclaimed` を適用する（回数が残れば `pending`、尽きていれば `failed`）。実行世代を消す |
-| 不足分の作成 | 起動のたびに、`transcribing` の会議について行う（基本設計 §4.3。[storage.md](storage.md) §9 の手順 7）。使う実行番号は、①`meeting.json` の失敗区間の再試行の実行番号（あれば）、②その会議のジョブ行の最大の実行番号、③`stt/` の最大の番号、④なければ 1、の順で決める。新しく発番しない |
+| 不足分の作成 | 起動のたびに、`transcribing` の会議のうち、作り直しの保留（`meetings.waiting_reason` が `rebuild_hold`。§8.1）のない会議について行う（基本設計 §4.3。[storage.md](storage.md) §9 の手順 7）。保留のある会議は、利用者の再開の指示で保留を外す操作の中で、同じ規則で作る。使う実行番号は、①`meeting.json` の失敗区間の再試行の実行番号（あれば）、②その会議のジョブ行の最大の実行番号、③`stt/` の最大の番号、④なければ 1、の順で決める。新しく発番しない |
 | 結果ファイルの再利用 | 不足分を作るとき、その実行番号の結果ファイルがあり、下の 3 つをすべて満たす Chunk は `succeeded`、そうでなければ `pending` で作る。既存のジョブ行は変更しない |
 
 結果ファイルを再利用できる条件:
@@ -1294,6 +1295,7 @@ public enum TranscriptionStartPolicy {
 
 | 条件（評価の順） | 満たさないときの理由（`TranscriptionWaitReason`） | 利用者による上書き |
 | --- | --- | --- |
+| DB の作り直しの保留（`rebuild_hold`。[storage.md](storage.md) §9 の照合 a）がない | `rebuild_hold`（`evaluate` の前に確かめる。下の「作り直しの保留」） | 利用者の再開の指示だけ（`userRequested`・`userOverride` では外れない） |
 | 録音中でない | `recording` | できない |
 | 打ち切った実行の停止を確かめている（§5.2） | `engine_not_stopped` | できない（停止を確かめた時点で評価し直す） |
 | エンジンが使える | `asset_missing`・`unsupported_device`・`unsupported_locale`・`engine_unavailable` | できない（アセットの取得はできる） |
@@ -1304,6 +1306,7 @@ public enum TranscriptionStartPolicy {
 - 入力（`StartConditions`）は、録音セッションの状態、`SpeechEngine.availability()`、`DeviceConditionsProviding`（温度・低電力）、`SettingsStoring`（自動開始）から組み立てる。すべて注入点なので、試験で差し替えられる（TST-GEN-04）。
 - 評価し直すきっかけ: 録音の確定（副作用 `evaluateTranscriptionStart`。[architecture.md](architecture.md) §5）、録音の開始の失敗、前面への復帰、`DeviceConditionsProviding.changes()` の変化、言語アセットの導入の完了、打ち切った実行の停止の確認、自動開始の設定の変更、利用者の操作。
 - **自動開始が無効な場合（FR-STT-12）:** まだ始まっていない会議（`startAuthorized` が偽）は、どのきっかけ（`finalized`・`conditionsChanged`）で評価し直しても、利用者が開始を指示するか、設定で自動開始を有効にするまで、自動では始めない。例: 自動開始が無効なまま、言語アセットの導入の完了や温度の回復で評価し直しても始めない。利用者が開始を指示した会議（エンジンが使えず待っていたものを含む）と、すでに実行番号のジョブがある会議の続き（中断していた実行の再開）は、`conditionsChanged` で評価し直して進める（設定を無効にしたことで止めない）。利用者の指示はメモリ上だけで持ち、再起動の後に、自動開始が無効でジョブのない会議は、もう一度指示を待つ（利用者の操作なしに始める側に倒さない）。
+- **作り直しの保留（基本設計 §4.3・§8）:** `meetings.waiting_reason` が `rebuild_hold` の会議は、`TranscriptionStartPolicy.evaluate` を呼ばず、`waiting_reason` を書き換えない（ほかの理由で上書きすると、温度の回復などの評価し直しで保留が消えるため）。ジョブを作らず、実行もしない。保留を外すのは、利用者がその会議の「文字起こしを再開する」を指示したときだけで、①保留を外す（`waiting_reason` を消す）→ ②§5.4 の不足分の作成と同じ規則でジョブを作る → ③`evaluate` でほかの条件を評価して実行する、の順に行う（①を確定してから②を行う。②の途中で落ちても、保留は外れているので次の起動の不足分の作成で残りが作られる。基本設計 [storage.md](../02-basic-design/storage.md) §8 の手順 7）。`TranscriptionWaitReason` は `rebuild_hold` の値を持ち（DB から読み戻せるようにするため）、`evaluate` はこの値を返さない。
 - 満たさない理由は `meetings.waiting_reason` に記録し、画面に表示する（[ui.md](ui.md) §4.4）。エンジンが使えない間は、会議を `finalized` のまま待たせ、ジョブを作らない（BD-STT-08）。録音と確定には影響しない（INV-03）。
 
 ### 8.2 実行中の延期
@@ -1372,7 +1375,9 @@ public protocol BackgroundExecution: Sendable {
     func begin(totalUnits: Int) async -> BackgroundStart
     /// ジョブが 1 つ終わるたびに呼ぶ（進捗を報告し続けないと、システムが打ち切る）
     func report(completedUnits: Int, totalUnits: Int) async
-    func end(success: Bool) async
+    /// submission の投入を終える。いまの投入と一致しない値（終わった投入・前の投入のもの）なら何もしない
+    /// （打ち切りの処理を待つ間に次の投入が始まっても、次の投入を終わらせない）
+    func end(_ submission: BackgroundSubmissionID, success: Bool) async
     /// システムが打ち切ったら、打ち切られた投入の値を 1 つ流す。手順の側は、いまの投入と一致するものだけを処理し、
     /// 終わった投入・前の投入のもの（遅れて届いた・流れに残っていた）は捨てる
     func expirations() -> AsyncStream<BackgroundSubmissionID>
@@ -1397,7 +1402,7 @@ actor ContinuedProcessingExecution: BackgroundExecution {
     private let expirationContinuation: AsyncStream<BackgroundSubmissionID>.Continuation
     /// いまの投入のタスク（currentIdentifier と同じ識別子のものだけを持つ）
     private var task: BGContinuedProcessingTask?
-    /// いまの投入の識別子。end(success:) はこの投入にだけ当てる。拒否された・終わった投入では nil
+    /// いまの投入の識別子。end(_:success:) はこの投入にだけ当てる。拒否された・終わった投入では nil
     private var currentIdentifier: String?
     /// いまの投入の値（currentIdentifier の末尾の UUID）。打ち切りの事象に添える
     private var currentSubmission: BackgroundSubmissionID?
@@ -1435,7 +1440,7 @@ actor ContinuedProcessingExecution: BackgroundExecution {
     func begin(totalUnits: Int) async -> BackgroundStart {
         self.totalUnits = Int64(totalUnits)
         completedUnits = 0
-        // 前の投入のタスクが残っていれば完了させる（この投入の end(success:) で前の投入のタスクを完了させない）
+        // 前の投入のタスクが残っていれば完了させる（この投入の end(_:success:) で前の投入のタスクを完了させない）
         task?.setTaskCompleted(success: false)
         task = nil
         let uuid = ids.makeUUID()
@@ -1469,9 +1474,9 @@ actor ContinuedProcessingExecution: BackgroundExecution {
         task?.progress.completedUnitCount = self.completedUnits
     }
 
-    func end(success: Bool) async {
-        guard let identifier = currentIdentifier else {
-            // いまの投入がない（拒否された・もう終わった）。前の投入のタスクに結果を当てない
+    func end(_ submission: BackgroundSubmissionID, success: Bool) async {
+        guard let identifier = currentIdentifier, submission == currentSubmission else {
+            // いまの投入がない（拒否された・もう終わった）、または別の投入の値。ほかの投入のタスクに結果を当てない
             return
         }
         currentIdentifier = nil
@@ -1504,7 +1509,7 @@ actor ContinuedProcessingExecution: BackgroundExecution {
         continued.progress.totalUnitCount = totalUnits
         continued.progress.completedUnitCount = completedUnits
         let continuation = expirationContinuation
-        // この投入の値を添えて流す。手順の側が、いまの投入と一致するときだけ処理中のジョブを中止し、end(success: false) を呼ぶ
+        // この投入の値を添えて流す。手順の側が、いまの投入と一致するときだけ処理中のジョブを中止し、この値で end(_:success: false) を呼ぶ
         guard let submission = currentSubmission else { return }
         continued.expirationHandler = { continuation.yield(submission) }
     }
@@ -1525,10 +1530,10 @@ actor ContinuedProcessingExecution: BackgroundExecution {
 | --- | --- |
 | 前面で開始する | 実行の開始（§7）と同時に `begin(totalUnits:)` を呼ぶ |
 | 背面に回る・ロックされる | `granted` なら、ジョブを進める。`refused` なら、実行中のジョブが終わったところで止まる（OS がアプリをサスペンドする） |
-| システムが打ち切る（`expirations()`） | 流れた投入の値が、いまの投入（`begin` の戻り値の `submission`。手順の側が持つ）と一致するときだけ、実行中のジョブを中止し（`engine.cancel()`。分類 `SYSTEM_EXPIRED`）、完了の処理を待ってから `end(success: false)` を呼ぶ。**一致しない値（終わった投入・前の投入のもの）は捨てる**。手順の側は、`end(success:)` を呼んだ時点・`refused` の時点で、持っている投入の値を消す（以後に届くその投入の打ち切りは、どれとも一致しない）。打ち切りの流れはアプリの寿命の間 1 本なので、前の投入の打ち切りが流れに残っていても、次の投入のジョブを中止・失敗させない |
+| システムが打ち切る（`expirations()`） | 流れた投入の値が、いまの投入（`begin` の戻り値の `submission`。手順の側が持つ）と一致するときだけ、実行中のジョブを中止し（`engine.cancel()`。分類 `SYSTEM_EXPIRED`）、完了の処理を待ってから、**打ち切られた投入の値を添えて** `end(submission, success: false)` を呼ぶ（待つ間に次の投入が始まっていれば、その値はいまの投入と一致しないので `end` は何もせず、次の投入を終わらせない。いまの投入の値を取り直して渡さない）。**一致しない値（終わった投入・前の投入のもの）は捨てる**。手順の側は、`end(_:success:)` を呼んだ時点・`refused` の時点で、持っている投入の値を消す（以後に届くその投入の打ち切りは、どれとも一致しない）。打ち切りの流れはアプリの寿命の間 1 本なので、前の投入の打ち切りが流れに残っていても、次の投入のジョブを中止・失敗させない |
 | 前面に戻る | 開始条件を評価し直し、`pending` のジョブがあれば `begin` からやり直す |
-| 実行番号が終わる | `end(success: true)` |
-| タスクが届く前に終わる（投入の直後に実行番号が終わる・打ち切る） | `end(success:)` が結果を**投入の識別子ごとに**記録し、後から届いたタスク（`attach`）を、タスクの識別子（`identifier`。投入の要求と同じ値）と同じ投入の結果ですぐに完了させる。いまの投入（`currentIdentifier`）のタスクだけを `task` として持ち、`end(success:)` はいまの投入にだけ当てる。前の投入のタスクが次の投入（B）の `begin` の後に届いても、B のタスクとして扱わず、B の `end` で完了させない（記録があればその結果で、なければ失敗として、届いた時点で完了させる）。拒否された投入は、タスクが届かないので記録しない。届かないまま残る記録は、許可されて届かなかった投入の数だけで、プロセスの終了で消える |
+| 実行番号が終わる | `end(いまの投入の値, success: true)` |
+| タスクが届く前に終わる（投入の直後に実行番号が終わる・打ち切る） | `end(_:success:)` が結果を**投入の識別子ごとに**記録し、後から届いたタスク（`attach`）を、タスクの識別子（`identifier`。投入の要求と同じ値）と同じ投入の結果ですぐに完了させる。いまの投入（`currentIdentifier`）のタスクだけを `task` として持ち、`end(_:success:)` はいまの投入にだけ当てる（渡された投入の値がいまの投入と一致するときだけ）。前の投入のタスクが次の投入（B）の `begin` の後に届いても、B のタスクとして扱わず、B の `end` で完了させない（記録があればその結果で、なければ失敗として、届いた時点で完了させる）。拒否された投入は、タスクが届かないので記録しない。届かないまま残る記録は、許可されて届かなかった投入の数だけで、プロセスの終了で消える |
 | アプリが終了した | 次の起動で回収して再開する（§5.4） |
 
 - どの局面でも、Chunk 単位で状態が永続化されているので、失うのは処理中の 1 Chunk 分の計算だけである。
@@ -1587,21 +1592,21 @@ actor ContinuedProcessingExecution: BackgroundExecution {
 | 8 | 統合（重複の除外） | 境界で 2 回出た発話が 1 回になること。判定の記録。渡す順序を変えても同じ結果 | TST-STT-04 |
 | 9 | 統合の境界値 | 重なり 0.5、類似 0.8、包含の比 0.3 と 0.95、空文字列、正規化。類似の判定で、前の側だけ・後ろの側だけ・両方の信頼度が `nil` のどれでも前の側を残すこと（前の側が `nil` で後ろの側が 0.9 でも前を残す） | FR-STT-03 |
 | 10 | 結果ファイル・失敗の記録・版のファイルの検証 | 番号の不一致・範囲の外・制御文字・形式の版の違いが拒否されること。読めない失敗の記録が `failed` の側で扱われること（基本設計 §4.3 の 2 つの例外を含む） | SEC-INP-03 |
-| 11 | 実行世代の照合（DB） | 古い世代の完了の通知が、試行回数が同じでも捨てられ、行が変わらないこと。2 重の実行開始が 1 つだけ成功すること | TST-GEN-05 |
+| 11 | 実行世代の照合（DB） | 古い世代の完了の通知が、試行回数が同じでも捨てられ、行が変わらないこと。2 重の実行開始が 1 つだけ成功すること。成功の完了が §8.3 の 3 の照合を通った後、`MeetingStore` に届く前に、その世代を中止済みの集合に入れると、結果ファイルが書かれず、`succeeded` にならず、分類 `SYSTEM_EXPIRED` の `pending` に戻って試行回数が戻ること（§5.3） | TST-GEN-05 |
 | 12 | 二重実行（結合） | 同じジョブを 2 回実行する・結果ファイルの保存の直後に落として再実行する。結果ファイルとセグメントが重複しないこと | TST-STT-03 |
 | 13 | 録音を変えない（結合） | 文字起こしの前後で、全 Chunk のハッシュが変わらないこと | TST-STT-01 |
 | 14 | 再開（結合） | 途中でジョブの実行を止め、未完了の Chunk だけが再実行されること | TST-STT-02 |
-| 15 | 起動時の回収（結合） | `processing` のまま残した DB で回収する。回数切れが `failed` になること。不足分の作成が、既存の行を変えず、2 回実行しても件数が変わらないこと | TST-RCV-03 |
+| 15 | 起動時の回収（結合） | `processing` のまま残した DB で回収する。回数切れが `failed` になること。不足分の作成が、既存の行を変えず、2 回実行しても件数が変わらないこと。`transcribing` の会議がある状態で DB を作り直すと、作り直しの保留（`rebuild_hold`）が付いてジョブが作られず、起動し直しても、温度・低電力・アセットの変化で評価し直しても保留が残ること。利用者の再開の指示で保留が外れ、不足分が作られて再開すること。`transcribed` の会議が再び文字起こしされないこと（基本設計 [storage.md](../02-basic-design/storage.md) §13 の「文字起こしの状態の復元」） | TST-RCV-03 |
 | 16 | 結果ファイルの再利用（結合） | 基本設計 §13 の「結果ファイルの再利用と Overlap」の行（Overlap の条件を変えると `pending` になり、理由が記録される） | FR-STT-03 |
 | 17 | エンジンが使えない（結合） | 可否を差し替える。会議が `finalized` のまま、ジョブが作られず、録音と確定に影響しないこと | TST-STT-05 |
 | 18 | 延期と録音の開始（結合） | 温度・低電力・上書き。実行中に録音を開始し、処理中の Chunk が `pending` に戻ること、**録音の開始が `cancel()` の戻りを待たないこと**（差し替えのエンジンの `cancel()` を戻さないままでも録音の入力が始まる）、遅れて届いた結果が保存されないこと、確定の後に（停止を確かめてから）再開すること。試行回数が増えないこと | TST-STT-06 |
 | 19 | 版の保存（結合） | §6.3 の各段で落として再実行する。公開済みの版が変わらず、記録だけの番号が欠番になること | FR-STT-05 |
 | 20 | 再文字起こしと失敗区間の再試行（結合） | 以前の版が残ること。完成まで以前の版が読めること。失敗区間の再試行で、成功済みの区間の本文が新しい版に残ること。基本設計 §13 の「失敗区間の再試行（ジョブ行がない）」「再試行の実行番号の記録」「統合の失敗」の各行 | TST-STT-09 |
 | 21 | 版のファイルの破損（結合） | 1 バイト書き換える・切り詰める。読み込み時に検出され、その版が使われず、ファイルと記録が変わらないこと。DB を作り直した後も検出されること。記録のない版が `invalid` になること | TST-SEC-11 |
-| 22 | バックグラウンド（結合） | 投入の成功・拒否・打ち切りを差し替えて、ジョブの状態が正しく戻ること。進捗がジョブごとに報告されること。タスクが届く前に `end(success:)` を呼ぶと、後から届いたタスクがその結果ですぐに完了し、次の `begin` の後に届いたタスクには前の結果が当たらないこと。投入 A を終えて投入 B を始めた後に A のタスクが届くと、A の結果で完了し、B のタスクとして持たれず、B の `end` が B のタスクだけを完了させること（A のタスクを二重に完了させない） | NFR-PWR-03 |
+| 22 | バックグラウンド（結合） | 投入の成功・拒否・打ち切りを差し替えて、ジョブの状態が正しく戻ること。進捗がジョブごとに報告されること。タスクが届く前に `end(_:success:)` を呼ぶと、後から届いたタスクがその結果ですぐに完了し、次の `begin` の後に届いたタスクには前の結果が当たらないこと。投入 A を終えて投入 B を始めた後に A のタスクが届くと、A の結果で完了し、B のタスクとして持たれず、B の `end` が B のタスクだけを完了させること（A のタスクを二重に完了させない） | NFR-PWR-03 |
 | 23 | エンジンの中止の契約 | `AnalyzerSpeechEngine` の準備の 2 つの `await`（ロケールの問い合わせ・入力の変換）と解析の作成・開始を、試験用の初期化子で差し替えられる関数にする（本番は §3.3 の SDK の呼び出し）。それぞれの `await` で止め、そこで `cancel()` を呼ぶ。`cancel()` が操作の終了の後に戻り、解析が作られず・始まらず（作成と開始の回数が 0）、その後に何も始まらないこと。解析の実行中の `cancel()` では、`cancelAndFinishNow()` の後に戻ること。実行中でなければ直ちに戻ること。前の操作の終了前の `transcribe` が始まらないこと | NFR-PWR-02、TST-STT-06 |
 | 24 | 止まっていない実行（結合） | 差し替えのエンジンの `cancel()` を戻さず、上限（`stopConfirmTimeoutMs`）を時計の注入で過ぎさせる。次の試行も別のジョブも `processing` に入らず、理由が `engine_not_stopped` で、ログ `engine_stop_unconfirmed` が出ること。`cancel()` を戻すと `engine_stop_confirmed` が出て、再開すること | NFR-PWR-02 |
-| 25 | 古い打ち切り（結合） | 投入 A の打ち切りを、A の `end` の後（次の投入 B の `begin` の後）に A の値で流す。B のジョブが中止されず、`SYSTEM_EXPIRED` で失敗せず、B の `end` が呼ばれないこと。B の値で流した打ち切りは、B のジョブを中止すること。`refused` の後に流れた打ち切りが何も変えないこと | TST-DEV-11、TST-GEN-05 |
+| 25 | 古い打ち切り（結合） | 投入 A の打ち切りを、A の `end` の後（次の投入 B の `begin` の後）に A の値で流す。B のジョブが中止されず、`SYSTEM_EXPIRED` で失敗せず、B の `end` が呼ばれないこと。B の値で流した打ち切りは、B のジョブを中止すること。`refused` の後に流れた打ち切りが何も変えないこと。A の打ち切りで A のジョブの完了の処理を待つ間に B を `begin` すると、その後の A の値の `end` が B のタスクを完了させず、B が続くこと | TST-DEV-11、TST-GEN-05 |
 | 26 | 境界の記録の網羅（単体） | 連番 0・欠番・ファイルのない Chunk・ジョブが `failed` の Chunk・使えない Chunk を含む一覧で、統合の境界の記録が連番ごとに 1 件ずつでき、理由（`first_chunk`・`missing`・`file_missing` など）を持つこと。結果ファイルのない Chunk の前後で重複の比較が行われないこと | FR-STT-03、TST-STT-08 |
 
 ### 11.2 合成音声と差し替え
@@ -1671,7 +1676,7 @@ actor ContinuedProcessingExecution: BackgroundExecution {
 | FR-STT-12・13、NFR-PWR-02、TST-STT-06 | 開始条件 / TST-STT-06 高温・低電力では延期し…。文字起こしの手順 / TST-STT-06 録音の開始で処理中の Chunk が pending に戻る | MinutesDomainTests・MinutesApplicationTests | 未実装 |
 | FR-STT-05、FR-FIN-03、TST-STT-09 | 再文字起こし / TST-STT-09 新しい版ができ、以前の版が残る | MinutesApplicationTests | 未実装 |
 | FR-TRV-02 | 失敗区間 / FR-TRV-02 失敗した Chunk が版のファイルに失敗区間として残り、再試行できる | MinutesApplicationTests | 未実装 |
-| FR-TRV-03 | 版のファイル / FR-TRV-03 空白区間と利用できなかった Chunk が版に写される | MinutesApplicationTests | 未実装 |
+| FR-TRV-03 | 版のファイル / FR-TRV-03 空白区間と利用できなかった Chunk が版に写され、検証に通らない Chunk がエンジンに渡されない | MinutesApplicationTests | 未実装 |
 | FR-RCV-04、NFR-REL-03、INV-04、TST-RCV-03 | ジョブの状態遷移 / TST-RCV-03 起動時の回収は…。復旧 / TST-RCV-03 processing のジョブが回収されて再実行される | MinutesDomainTests・MinutesStorageTests | 未実装 |
 | NFR-REL-03 | ジョブの状態遷移 / NFR-REL-03 再実行の間隔は… | MinutesDomainTests | 未実装 |
 | TST-GEN-05 | ジョブの表 / TST-GEN-05 古い実行世代の完了の通知は… | MinutesStorageTests | 未実装 |

@@ -7,7 +7,7 @@
 | 満たす要件 ID | SEC-INP-03、SEC-LOG-04 |
 | 位置づけ | [storage.md](storage.md) の分冊。本文が 2,000 行の上限（[../README.md](../README.md) §3）を超えないよう、SQLite のラッパーのコード片だけを置く。設計の説明（決めたこと・結果コードの写像）・セキュリティ・テスト観点・申し送りの解決は本冊にある |
 
-**コード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（[storage.md](storage.md) §12.3）。本書へ移したときに中身は変えていない。実ファイルはまだないので、照合の印（`<!-- file: -->`）は付けていない。実装の作業で印を付ける（[README.md](README.md) §3）。
+**コード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（[storage.md](storage.md) §12.3）。本書へ移したときに中身は変えていない。2026-11-29 に、開くときの PRAGMA を `synchronous = FULL`・`fullfsync = ON` に変えた（storage.md §3.4。この変更はビルドしていない）。実ファイルはまだないので、照合の印（`<!-- file: -->`）は付けていない。実装の作業で印を付ける（[README.md](README.md) §3）。
 
 ---
 
@@ -23,7 +23,8 @@
 public final class SQLiteConnection {
     private let handle: OpaquePointer
 
-    /// 開いて、WAL・外部キー・同期 NORMAL・secure_delete を設定する。保護クラスは「最初のロック解除まで」
+    /// 開いて、WAL・外部キー・同期 FULL と fullfsync・secure_delete を設定する。保護クラスは「最初のロック解除まで」。
+    /// 同期 FULL と fullfsync は、コミットを媒体まで書き出してから戻す（meeting.json を公開する前に取引を確定させる。storage.md §3.4）
     public init(path: String) throws(StorageFailure) {
         var opened: OpaquePointer?
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_EXRESCODE
@@ -36,7 +37,7 @@ public final class SQLiteConnection {
         handle = opened
         for pragma: StaticString in [
             "PRAGMA journal_mode = WAL", "PRAGMA foreign_keys = ON",
-            "PRAGMA synchronous = NORMAL", "PRAGMA secure_delete = ON",
+            "PRAGMA synchronous = FULL", "PRAGMA fullfsync = ON", "PRAGMA secure_delete = ON",
         ] {
             _ = try query(pragma)
         }
