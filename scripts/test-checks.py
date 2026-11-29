@@ -7130,6 +7130,8 @@ def test_tracked() -> None:
     # リポジトリの場所を指す変数は外し、GIT_INDEX_FILE は残す
     tracked_case("外から引き継いだ GIT_DIR などで別のリポジトリを読まない", 0, "OK", extra_env=tracked_other_repository)
     tracked_case("GIT_INDEX_FILE で渡したインデックスを検査する", 1, "staged.wav", extra_env=tracked_alternate_index)
+    # git を起動できない（PATH にない）場合も、例外で落ちずに「読めない」（終了コード 2）で失敗する
+    tracked_case("git を起動できない", 2, "git を起動できない", extra_env=lambda root: {"PATH": str(root.parent / "no-git")})
     # パスの指定の解釈を変える変数は外す（:(glob) を名前そのものとして読ませて、入れ子の .gitignore を見落とさない）
     tracked_case("外から引き継いだ GIT_LITERAL_PATHSPECS で入れ子の .gitignore を見落とさない", 1, "Tests/.gitignore",
                  files={"Tests/.gitignore": "!*.wav\n"}, extra_env=lambda root: {"GIT_LITERAL_PATHSPECS": "1"})
@@ -8329,6 +8331,12 @@ def run_docs_cases() -> None:
         ("入れ子の引用の中の字下げしたコード", "> > 前\n> >\n> >     [例](missing.md)", ""),
         ("引用の段落の字下げした続きの行", "> [例\n>     続き](missing.md)", "missing.md"),
         ("引用の中のコードの後の段落のリンク", ">     コード\n>\n> [例](missing.md)", "missing.md"),
+        # インラインのコードは段落の中で行をまたぎうる。中のリンクの形は確かめず、コードの外のリンクは確かめる
+        ("行をまたぐインラインのコードの中のリンクの形", "前 `コード\n[例](missing.md) 続き` 後", ""),
+        ("行をまたぐインラインのコードの後のリンク", "前 `コード\n続き` [例](missing.md)", "missing.md"),
+        ("引用の行をまたぐインラインのコードの中のリンクの形", "> 前 `コード\n> [例](missing.md)` 後", ""),
+        ("引用の行をまたぐインラインのコードの後のリンク", "> 前 `コード\n> 続き` [例](missing.md)", "missing.md"),
+        ("段落をまたぐ逆引用符はコードにしない", "前 `コード\n\n[例](missing.md) 続き`", "missing.md"),
         # 引用の中の表の行も 1 行で終わり、次の行に続かない（表の行をまたいでリンクにしない）。1 行の中のリンクは確かめる
         ("引用の中の表の行をまたぐ括弧", "> | 列 | 列 |\n> | --- | --- |\n> | [例 | 値 |\n> | 続き](missing.md) | 値 |", ""),
         ("引用の中の表の行のリンク", "> | 列 | 列 |\n> | --- | --- |\n> | [例](missing.md) | 値 |", "missing.md"),

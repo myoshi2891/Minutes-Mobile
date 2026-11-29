@@ -93,6 +93,8 @@ REFERENCE_LINK = re.compile(r"\[([^\]]*)\]\[([^\]]*)\]")
 SHORTCUT_LINK = re.compile(r"(?<![\\\]])\[(?!\^)([^\[\]]+)\](?![\[(])")
 # インラインのコード（`…`・``…``。開始と同じ長さのバッククォートで閉じる）。中のリンクの書き方はリンクにならない
 CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+# 段落の中で行をまたぐインラインのコード（CommonMark。改行も中身に含む）
+PARAGRAPH_CODE_SPAN = re.compile(CODE_SPAN.pattern, re.DOTALL)
 DETAILED_MAPPING = "要件 ID ↔ テスト"
 # 対応表で検査・試験を書く列の見出しに含まれる語
 TEST_COLUMN_WORDS = ("試験", "検査", "テスト")
@@ -1262,11 +1264,23 @@ class Checker:
                 alone = PARAGRAPH_END.match(body) is not None or number in rows or is_separator(body) or not body.strip()
                 continued = not alone
                 line = body  # 引用の印はリンクの文の一部ではない
-                # インラインのコードの中はリンクとして確かめない。消さずに同じ長さの空白に置き換え、前後の文字がつながって
-                # リンクに見えないようにする（「[a]`x`(b.md)」を「[a](b.md)」にしない）
-                line = CODE_SPAN.sub(lambda span: " " * len(span.group(0)), line)
-                line = INLINE_COMMENT.sub("", line)  # 同じ行で閉じるコメントの中も表示されないので確かめない
                 entries.append((number, line, not (starts or alone)))
+            # インラインのコードの中はリンクとして確かめない。消さずに同じ長さの空白に置き換え、前後の文字がつながって
+            # リンクに見えないようにする（「[a]`x`(b.md)」を「[a](b.md)」にしない）。コードは段落の中で行をまたぎうるので、
+            # 段落（続きの行をつないだもの）ごとに探し、改行は残して行に戻す（診断の行番号を保つ。引用の段落も印を除いた本文で同じ）
+            masked: List[Tuple[int, str, bool]] = []
+            paragraph: List[Tuple[int, str, bool]] = []
+            for entry in entries + [(0, "", False)]:
+                if not entry[2] and paragraph:
+                    joined = PARAGRAPH_CODE_SPAN.sub(
+                        lambda span: "".join("\n" if char == "\n" else " " for char in span.group(0)),
+                        "\n".join(line for _, line, _ in paragraph))
+                    for (number, _, continues), line in zip(paragraph, joined.split("\n")):
+                        # 同じ行で閉じるコメントの中も表示されないので確かめない
+                        masked.append((number, INLINE_COMMENT.sub("", line), continues))
+                    paragraph = []
+                paragraph.append(entry)
+            entries = masked
             openers: List[Opener] = []  # 同じ段落の前の行から開いたままの「[」
             pending: List[str] = []  # 同じ段落の続きの行（前の行のリンクの一部を空白にしたもの）
             for at, (number, line, continues) in enumerate(entries):

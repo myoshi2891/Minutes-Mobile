@@ -70,7 +70,12 @@ def git_env() -> Dict[str, str]:
 
 def git(root: Path, *arguments: str) -> bytes:
     # 置き換えのオブジェクト（refs/replace/）で、インデックスの blob を別の内容に見せかけさせない
-    result = subprocess.run(["git", "--no-replace-objects", "-C", str(root), *arguments], capture_output=True, env=git_env())
+    command = ["git", "--no-replace-objects", "-C", str(root), *arguments]
+    try:
+        result = subprocess.run(command, capture_output=True, env=git_env())
+    except OSError as error:
+        # git を起動できない（PATH にない・実行できないなど）も、読めないものとして扱う（終了コード 2）
+        raise Unreadable(f"git を起動できない（git {' '.join(arguments)}）: {error}") from error
     if result.returncode != 0:
         raise Unreadable(result.stderr.decode("utf-8", "replace").strip())
     return result.stdout
