@@ -97,7 +97,11 @@ CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 # 先に始まった方が勝つ: コメントの中の逆引用符はコードの区切りにせず、先に始まったコードの中のコメントの形はコメントにしない。
 # 扱うコメントは同じ行で閉じるものだけである（INLINE_COMMENT と同じ範囲）。段落の途中で開いて後の行で閉じるコメントは、
 # ここではコメントとして扱わない（その中の逆引用符はコードの区切りとして読む。既知の限界）
-PARAGRAPH_CODE_SPAN = re.compile(r"(?P<comment><!--[^\n]*?-->)|(?<!`)(?P<ticks>`+)(?!`)(.+?)(?<!`)(?P=ticks)(?!`)", re.DOTALL)
+# コードの外のバックスラッシュのエスケープ（「\`」「\\」）は先に 1 つの塊として読み、そのまま残す: エスケープした逆引用符は
+# 文字どおりでコードを開かない（間のリンクを隠さない）。「\\」を塊にするので、その後の逆引用符はコードを開く。
+# コードの中のバックスラッシュは文字どおり（CommonMark）なので、先に始まったコードの中ではエスケープとして読まない（`C:\` で閉じる）
+PARAGRAPH_CODE_SPAN = re.compile(
+    r"(?P<escape>\\[\\`])|(?P<comment><!--[^\n]*?-->)|(?<!`)(?P<ticks>`+)(?!`)(.+?)(?<!`)(?P=ticks)(?!`)", re.DOTALL)
 DETAILED_MAPPING = "要件 ID ↔ テスト"
 # 対応表で検査・試験を書く列の見出しに含まれる語
 TEST_COLUMN_WORDS = ("試験", "検査", "テスト")
@@ -1277,7 +1281,8 @@ class Checker:
                 if not entry[2] and paragraph:
                     # 同じ行で閉じるコメントは表示されないので除き（改行を含まないので行は保つ）、コードは空白に置き換える
                     joined = PARAGRAPH_CODE_SPAN.sub(
-                        lambda span: "" if span.group("comment") is not None
+                        lambda span: span.group(0) if span.group("escape") is not None
+                        else "" if span.group("comment") is not None
                         else "".join("\n" if char == "\n" else " " for char in span.group(0)),
                         "\n".join(line for _, line, _ in paragraph))
                     for (number, _, continues), line in zip(paragraph, joined.split("\n")):

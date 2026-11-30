@@ -7712,6 +7712,16 @@ def run_docs_cases() -> None:
         # 間のインラインのコードは空白に置き換える（消して前後をつなげ、リンクでない書き方をリンクとして確かめない）
         docs_case("インラインのコードを挟んだ角括弧と括弧", 0, "OK", basic, "[要件](../01-requirements/requirements.md)",
                   "[例]`コード`(missing.md)"),
+        # エスケープした逆引用符（\`）は文字どおりで、コードの区切りにしない（間のリンクを隠さない）。エスケープした「\」の後の
+        # 逆引用符はコードを開く。コードの中のバックスラッシュは文字どおりなので、`C:\` はそこで閉じる。行をまたぐコードは隠す
+        docs_case("エスケープした逆引用符の間のリンク", 1, "リンクの先がない: missing.md", basic,
+                  "[要件](../01-requirements/requirements.md)", "\\` [例](missing.md) \\`"),
+        docs_case("エスケープした「\\」の後の逆引用符はコードを開く", 0, "OK", basic,
+                  "[要件](../01-requirements/requirements.md)", "\\\\`[例](missing.md)`"),
+        docs_case("バックスラッシュで終わるコードの後のリンク", 1, "リンクの先がない: missing.md", basic,
+                  "[要件](../01-requirements/requirements.md)", "`C:\\` [例](missing.md) `x`"),
+        docs_case("行をまたぐコードの中のリンク", 0, "OK", basic,
+                  "[要件](../01-requirements/requirements.md)", "`コード\n[例](missing.md)`"),
         # 節が小節から始まる場合は、最初の小節の冒頭だけを見る（後ろの小節の「満たす要件:」で節を合格にしない）
         cyclic_snippet_case(),
         linked_document_case(),
