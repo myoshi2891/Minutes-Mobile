@@ -900,24 +900,48 @@ public enum SealDecision: Equatable, Sendable {
         }
     }
 
+    /// 確定中の印の鍵（会議と連番）
+    struct ChunkKey: Hashable, Sendable {
+        let meeting: MeetingID
+        let sequence: ChunkSequence
+    }
+
+    /// 確定のファイル操作（actor の外で動く。下の ChunkFileWork）。files と同じ FileSystem を持つ
+    private let work: ChunkFileWork
+
+    /// 確定中の Chunk（会議と連番）。同じ連番の確定を重ねない（下の seal の冒頭と endSealing）
+    private var sealing: Set<ChunkKey> = []
+    private var sealWaiters: [ChunkKey: [CheckedContinuation<Void, Never>]] = [:]
+
     /// retainingUnsavedRecord: 起動時の書きかけの救済（§9）では true。どの分岐でも同じ連番の未保存の記録を消さない
     /// （照合の f が、救済した範囲を元の範囲と比べてから消す）。下の register(_:conflict:existing:) もこの値を
-    /// ChunkTable.register へ渡す
+    /// ChunkTable.register へ渡す。
+    /// ファイルの書き込み・同期・読み直し・rename（work の @concurrent の関数）は actor の外で行い、await の間に
+    /// actor はほかのメッセージ（追記・未保存の記録・空白区間・割り込みの記録・スナップショット）を処理する。
+    /// 判定・SQLite・メモリ上の状態は actor の中で行う（表の後の「actor の外の I/O」）
     public func seal(
         meeting: MeetingID, chunk: AssembledChunk, voice: VADResult, retainingUnsavedRecord: Bool = false,
-    ) throws(StorageFailure) -> SealOutcome {
+    ) async throws(StorageFailure) -> SealOutcome {
+        let key = ChunkKey(meeting: meeting, sequence: chunk.sequence)
+        // 同じ連番の確定が進行中なら、その完了（成功・失敗）を待ってから、判定を最初からやり直す
+        while sealing.contains(key) {
+            await withCheckedContinuation { sealWaiters[key, default: []].append($0) }
+        }
+        sealing.insert(key)
+        defer { endSealing(key) }
         cadence.reset()
         let part = layout.partFile(meeting, chunk.sequence)
         let published = layout.chunk(meeting, chunk.sequence)
-        let incoming = try completePart(part, samples: chunk.samples)
+        let incoming = try await work.completePart(part, samples: chunk.samples)
         var row = ChunkRow(
             meeting: meeting, sequence: chunk.sequence, startSample: chunk.startSample,
             sampleCount: chunk.samples.count, byteCount: Int64(WAVHeader.byteCount + chunk.samples.count * 2),
             digest: incoming, voice: voice, fileState: .present,
         )
-        let record = try readRecord(meeting, chunk.sequence)
+        let record = try await work.readRecord(layout, meeting, chunk.sequence)
         // 正式名の WAV の有無を、記録の状態によらず先に確かめる（読めない記録でも、既存の WAV を置き換えない）
-        let existingChunk = try files.exists(published) ? ChunkHasher.digest(of: files.read(published)) : nil
+        let existingChunk = try await work.digestIfExists(published)
+        // ここから actor の中: DB の行を読んで判定する（同じ連番の確定は重ならないので、判定と rename の間に割り込まない）
         let decision = try SealDecision.decide(
             incoming: incoming, record: record, existingChunk: existingChunk, hasRow: hasRow(row),
         )
@@ -928,17 +952,17 @@ public enum SealDecision: Equatable, Sendable {
         switch decision {
         case let .publish(writeHashRecord):
             if writeHashRecord {
-                try publishRecord(row, digest: incoming)
+                try await work.publishRecord(layout, row, digest: incoming)
             }
-            try publish(part, as: published)
+            try await work.publish(part, as: published)
             return try register(row, conflict: startConflict ? .recordMismatch : nil, existing: startConflict ? record.digest : nil)
         case .publishAsMismatch:
-            try publish(part, as: published)
+            try await work.publish(part, as: published)
             row.fileState = .hashMismatch
             return try register(row, conflict: .recordMismatch, existing: record.digest)
         case .publishAsUnverifiable:
             // 読めない記録は書き換えない。正式名の WAV はないので公開し、照合できないものとして invalid にする
-            try publish(part, as: published)
+            try await work.publish(part, as: published)
             row.fileState = .invalid
             return try register(row, conflict: .recordUnreadable, existing: nil)
         case let .discardDuplicateUnverifiable(registerExisting):
@@ -949,13 +973,13 @@ public enum SealDecision: Equatable, Sendable {
                 _ = try ChunkTable.register(row, at: now, retainingUnsavedRecord: retainingUnsavedRecord, in: connection)
             }
             try ChunkTable.recordConflict(row, kind: .recordUnreadable, existing: nil, at: now, in: connection)
-            try files.remove(part)
+            try await work.remove(part)
             return .savedWithMismatch
         case .quarantineWithoutRecord:
             // .part から記録を作らない。既存の WAV を invalid にして（行がなければ invalid で登録）、新しい方を隔離する
             row.fileState = .invalid
             try ChunkTable.registerOrMarkInvalid(row, at: Timestamp(clock.now()), in: connection)
-            return try quarantine(part, row: row, incoming: incoming, existing: existingChunk, kind: .recordMissing)
+            return try await quarantine(part, row: row, incoming: incoming, existing: existingChunk, kind: .recordMissing)
         case let .discardDuplicate(registerExisting):
             let now = Timestamp(clock.now())
             if registerExisting {
@@ -970,26 +994,34 @@ public enum SealDecision: Equatable, Sendable {
             if startConflict {
                 try ChunkTable.recordConflict(row, kind: .recordMismatch, existing: record.digest, at: now, in: connection)
             }
-            try files.remove(part)
+            try await work.remove(part)
             return startConflict ? .savedWithMismatch : .saved
         case .quarantineConflict:
-            return try quarantine(part, row: row, incoming: incoming, existing: existingChunk, kind: .differentContent)
+            return try await quarantine(part, row: row, incoming: incoming, existing: existingChunk, kind: .differentContent)
+        }
+    }
+
+    /// 確定中の印を外し、同じ連番の確定を待っているものを再開する（成功・失敗のどちらでも呼ぶ）
+    private func endSealing(_ key: ChunkKey) {
+        sealing.remove(key)
+        for waiter in sealWaiters.removeValue(forKey: key) ?? [] {
+            waiter.resume()
         }
     }
 
     /// 既存の正式名の Chunk を残し、新しい方を競合の版として隔離して記録する
     private func quarantine(
         _ part: URL, row: ChunkRow, incoming: SHA256Digest, existing: SHA256Digest?, kind: ChunkConflictKind,
-    ) throws(StorageFailure) -> SealOutcome {
+    ) async throws(StorageFailure) -> SealOutcome {
         let prefix = String(incoming.description.prefix(16))
         guard let destination = layout.conflictingChunk(row.meeting, row.sequence, digestPrefix: prefix) else {
             throw StorageFailure(kind: .invalidPath, stage: .rename)
         }
         // 同じ内容の競合の版をすでに隔離していれば、新しい方を破棄する
-        if files.exists(destination) {
-            try files.remove(part)
+        if await work.exists(destination) {
+            try await work.remove(part)
         } else {
-            try publish(part, as: destination)
+            try await work.publish(part, as: destination)
         }
         let now = Timestamp(clock.now())
         try ChunkTable.recordConflict(row, kind: kind, existing: existing, at: now, in: connection)
@@ -998,10 +1030,17 @@ public enum SealDecision: Equatable, Sendable {
 ```
 
 ```swift
+/// Chunk の確定のファイル操作（書き込み・同期・読み直し・rename）。状態を持たず、@concurrent の関数は actor の外
+/// （汎用の実行器）で動く。MeetingStore は `work` としてこの値を持ち、判定・SQLite・メモリ上の状態は actor の中に残す。
+/// I/O が止まっても、MeetingStore のほかのメッセージを止めない
+struct ChunkFileWork: Sendable {
+    let files: any FileSystem
+
     /// 書きかけファイルを完全な Chunk にする: ヘッダを書き直し、媒体まで同期し、読み直してメモリ上の内容と照合する。
     /// 書きかけの PCM がメモリ上の内容と違う（追記に失敗していた・途中までしかない）場合は、既存の .part を切り詰めも
     /// 上書きもせず、メモリ上の PCM から .part.new を作って同期・照合し、できてから .part を置き換える（基本設計 §4）
-    private func completePart(_ part: URL, samples: [Int16]) throws(StorageFailure) -> SHA256Digest {
+    @concurrent
+    func completePart(_ part: URL, samples: [Int16]) async throws(StorageFailure) -> SHA256Digest {
         let expected = ChunkHasher.fileImage(of: samples)
         let header = AudioConstants.wavHeaderBytes
         if files.exists(part) {
@@ -1034,10 +1073,31 @@ public enum SealDecision: Equatable, Sendable {
     }
 
     /// 置換しない rename で公開し、ディレクトリを同期する
-    private func publish(_ source: URL, as destination: URL) throws(StorageFailure) {
+    @concurrent
+    func publish(_ source: URL, as destination: URL) async throws(StorageFailure) {
         try files.renameExclusive(from: source, to: destination)
         try files.synchronizeDirectory(destination.deletingLastPathComponent())
     }
+
+    /// ファイルがあれば全体を読んで SHA-256 を返す。なければ nil
+    @concurrent
+    func digestIfExists(_ url: URL) async throws(StorageFailure) -> SHA256Digest? {
+        guard files.exists(url) else { return nil }
+        return try ChunkHasher.digest(of: files.read(url))
+    }
+
+    @concurrent
+    func exists(_ url: URL) async -> Bool {
+        files.exists(url)
+    }
+
+    @concurrent
+    func remove(_ url: URL) async throws(StorageFailure) {
+        try files.remove(url)
+    }
+
+    // readRecord（ハッシュの記録の読み取り。§3.2）と publishRecord（表の手順 5）も、同じく @concurrent の関数としてここに置く
+}
 ```
 
 Chunk の登録（1 取引）:
@@ -1125,7 +1185,9 @@ Chunk の登録（1 取引）:
 - **正式名のファイルは、常に完全な Chunk である**（FR-SAV-01）。書きかけは `.part` の名前でしか存在しない。手順 1〜7 のどこで失敗しても、正式名のファイルは「ない」か「完全」のどちらかになる（各段で失敗を注入して確かめた。§12.3）。
 - 同じ Chunk を何度確定しても、ファイルは 1 つ、行は 1 つである（FR-SAV-03、INV-05）。
 - 照合は、ヘッダと PCM を連結した**ファイルの全体**で行う。PCM だけでは照合しない（ヘッダの書き損じを見逃さないため）。
-- `MeetingStore` の `appendPart`・`seal` は、関数の中に `await` を置かない。actor の中で最後まで続けて実行されるので、手順 4 の判定と手順 6 の rename の間に、別の確定が割り込まない。それでも rename が `already_exists` で失敗した場合（アプリの外からファイルが置かれたなど）は、失敗として返し、再試行で手順 4 からやり直す。
+- **actor の外の I/O:** `seal` は、手順 1〜3 と手順 5・6 のファイル操作（書き込み・`F_FULLFSYNC`・読み直し・rename・ディレクトリの同期）と、手順 4 のファイルの読み取りを `ChunkFileWork` の `@concurrent` の関数で actor の外で行う。I/O が止まっても、その `await` の間に actor はほかのメッセージ（`appendPart`・`recordUnsaved`・空白区間と割り込みの記録の永続化・書き出しのスナップショット・確定の評価）を処理する。手順 4 の判定（DB の行を読む）・手順 7 の登録・メモリ上の状態の更新は、I/O から戻った後に actor の中で行う（`appendPart` は、取り出しのたびの小さな追記で、従来どおり actor の中で行う）。
+- **重なった確定:** `await` で actor が再入するので、同じ（会議・連番）の確定は確定中の印（`sealing`）で重ねない。後から来た確定は、前の確定の完了（成功・失敗）を待ってから、手順 1 から判定をやり直す（同じ Chunk を何度確定しても結果は 1 つ。前の確定が登録を済ませていれば「行あり」の分岐になる）。これで、同じ連番について手順 4 の判定と手順 6 の rename の間に別の確定が割り込まない。違う連番の確定は、別のファイルと別の行を使うので並んで進んでよい（DB の取引は actor の中で 1 つずつ行う）。それでも rename が `already_exists` で失敗した場合（アプリの外からファイルが置かれたなど）は、最後の防御として失敗を返し、再試行で手順 4 からやり直す。
+- **確定中の Chunk の見え方:** 手順 7 の登録が済むまで、確定中の Chunk は保存済みに現れない。書き出しのスナップショット（[export.md](export.md) §3.4）と Barrier（§6）では、録音パイプラインがメモリに保持している未登録の Chunk（`inFlight`）として扱う（保存済みと未保存の両方には現れない）。確定中の Chunk の I/O は、削除（§10 の手順 1）が上限まで完了を待つ「発行済みの永続化の I/O」に含める。I/O から戻った後の判定・登録（actor の中）の前にも削除中の印を確かめ、印があれば DB とファイルに触れずに失敗として返す（`await` の間に削除が始まりうるため）。
 - `ChunkTable.registerOrMarkInvalid` は、1 取引で、行がなければ `invalid` で登録し（総サンプル数・未保存の記録の扱いは `register` と同じ）、行があれば `file_state` を `invalid` に更新する。
 - 失敗した Chunk は、`RecordingService` がメモリに保持し、`recordUnsaved` で未保存の記録を残す（§7）。
 - ログは、成功で `chunk_sealed`、失敗で `chunk_write_failed`（連番・種類・段・コード）、競合で `chunk_conflict` を出す（[architecture.md](architecture.md) §9.2）。
@@ -1719,6 +1781,7 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | 23 | 開始位置の復元（結合） | 割り込みの境界の短い Chunk と欠番を含む会議で DB を作り直す。各 Chunk の開始サンプルがハッシュの記録の値で戻り、WAV のない連番が記録の位置で `missing` になること。記録のない WAV が開始位置不明の `invalid` になり、復旧の結果に数えられること | FR-RCV-01、INV-10 |
 | 24 | 書き込みの I/O の遅れ（結合） | 未保存の記録・`meeting.json` の I/O を止めたまま（時計を注入して上限を過ぎさせる）、Barrier の入力と書き出しのスナップショットが待たずに返ること。古い試行・古い世代の完了が新しい範囲・内容を戻さないこと。戻らない rename の取り消しの 3 通り | NFR-REL-05 |
 | 25 | 持ち主の直列化（結合） | 保護クラスの書き込みを止めている間の `accept` が完了まで返らず、返った後は会議が `open` であること | SEC-DAT-02 |
+| 26 | 確定の I/O を actor の外で行う（結合） | 止めた `FileSystem` の差し替えで `seal` の同期（`F_FULLFSYNC`）を止めている間に、`appendPart`・`recordUnsaved`・空白区間と割り込みの記録の永続化・書き出しのスナップショットが返ること（スナップショットでは確定中の Chunk が保存済みに現れないこと）。止めた同期を進めると登録されること。同じ連番の `seal` を重ねて呼ぶと、後の呼び出しが前の完了を待ってから判定をやり直し、正式名のファイル・ハッシュの記録・行がそれぞれ 1 つになること（前の呼び出しを失敗させた場合も、後の呼び出しで保存されること）。確定の I/O を止めた会議の削除が、§10 の手順 1 の待機でその I/O を待ち、I/O から戻った確定が削除中の印を見て登録しないこと | TST-SAV-01・02、NFR-REL-05 |
 
 ### 12.2 失敗の注入と差し替え
 
@@ -1779,10 +1842,10 @@ public enum UnsavedReconcile: Equatable, Sendable {
 
 | 要件 | テスト（Suite / 表示名の先頭） | 置き場所 | 状態 |
 | --- | --- | --- | --- |
-| FR-SAV-01、TST-SAV-01 | Chunk の保存 / TST-SAV-01 確定のどの段で失敗しても… | MinutesStorageTests | 未実装 |
+| FR-SAV-01、TST-SAV-01、NFR-REL-05 | Chunk の保存 / TST-SAV-01 確定のどの段で失敗しても…、TST-SAV-01 確定の I/O を止めても保存の actor のほかのメッセージが返り…（§12.1 の 26） | MinutesStorageTests | 未実装 |
 | FR-SAV-01 | ファイル操作 / FR-SAV-01 作成は既存のファイルを上書きせず… | MinutesStorageTests | 未実装 |
 | FR-SAV-02、SEC-INP-01、TST-SEC-06 | パス / TST-SEC-06 パスは会議 ID と番号だけから組み立てられ… | MinutesDomainTests | 未実装 |
-| FR-SAV-03、INV-05、TST-SAV-02 | Chunk の保存 / TST-SAV-02 追記して確定すると…、TST-SAV-02 同じ連番で内容の異なる Chunk は… | MinutesStorageTests | 未実装 |
+| FR-SAV-03、INV-05、TST-SAV-02 | Chunk の保存 / TST-SAV-02 追記して確定すると…、TST-SAV-02 同じ連番で内容の異なる Chunk は…、TST-SAV-02 同じ連番の確定を重ねても、ファイルと行は 1 つずつ…（§12.1 の 26） | MinutesStorageTests | 未実装 |
 | FR-SAV-03 | 確定の判定 / TST-SAV-02 同じ連番のファイルと記録の有無で… | MinutesDomainTests | 未実装 |
 | FR-SAV-04、NFR-CAP-01、TST-SAV-03 | 空き容量 / TST-SAV-03 残り時間と段階は… | MinutesDomainTests | 未実装 |
 | FR-SAV-04・05、NFR-REL-05、TST-SAV-03 | 未保存の保持 / TST-SAV-03 書き込みに失敗しても録音が止まらず… | MinutesApplicationTests | 未実装 |
@@ -1854,7 +1917,7 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | 空き容量の値が、実際の書き込みの可否と一致する | OS の推定値である | 書き込みの失敗の捕捉を最後の防衛線にする |
 | `PRAGMA quick_check` で、壊れた DB を検出できる範囲 | 全ページの検査ではない | 壊れた DB の試験（§12.1 の 18）。読み書きの途中で `database_corrupt` が返った場合も、次の起動で退避する |
 | 保護データを読めない状態でアプリが起動される経路があるか | 分からない（録音・継続処理タスクは前面から始める設計） | TST-DEV-03。経路がなくても、退避しない規則（§3.5）は残す |
-| 2026-11-27〜30 に変えた・足したコード片（§3.1 の `UnsavedChunkRecord`・`GapRecord.endIsArrivalBound`（11-30）、§4.4 の `ExistingHashRecord`・`SealDecision`・`seal`・`ChunkTable.removeUnsavedRecord`、§8 の `ProtectionCoordinating`、§9 の `UnsavedReconcile`）がビルドできる | ビルドしていない（§12.3 の確認は、それより前の版のもの） | 保存の実装の最初にビルドとテストで確かめ、本書を直す |
+| 2026-11-27〜12-01 に変えた・足したコード片（12-01 に変えた §4.4 の `seal`（`async`・確定中の印・`ChunkFileWork` の `@concurrent` の関数で actor の外の I/O）・`quarantine`・`ChunkFileWork`、§3.1 の `UnsavedChunkRecord`・`GapRecord.endIsArrivalBound`（11-30）、§4.4 の `ExistingHashRecord`・`SealDecision`・`seal`・`ChunkTable.removeUnsavedRecord`、§8 の `ProtectionCoordinating`、§9 の `UnsavedReconcile`）がビルドできる | ビルドしていない（§12.3 の確認は、それより前の版のもの） | 保存の実装の最初にビルドとテストで確かめ、本書を直す |
 | `MeetingRecordStoring` などの protocol のシグネチャ | `ChunkStoring` だけをビルドして確かめた | 保存の実装で確定し、本書に追記する |
 | 120 分の会議の Barrier（約 220 MiB の読み直し）にかかる時間 | 測っていない | 保存の実装（計測値）。進み具合を表示する |
 

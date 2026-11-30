@@ -79,7 +79,7 @@ public enum ExportKind: String, Sendable, CaseIterable, Codable, LogSymbolSource
 
 - 録音一式と連結した録音の対象は、**保存済みの Chunk（正式名の WAV）だけ**である。メモリ上の未保存の Chunk は含めず、緊急書き出しで出す（基本設計 §2）。
 - 入れる Chunk は、ファイルの状態が `present` と `hash_mismatch` のもの（ヘッダの検証に通るもの）である。`hash_mismatch` は、中身をそのまま入れて、目録に印を付ける（BD-EXP-05）。`missing`・`invalid`・`quarantined` は入れず、欠落として扱う。
-- **例外: 開始位置が不明な Chunk**（[storage.md](storage.md) §9 の照合 d。`start_sample` が `NULL` で `invalid` として登録した行）のうち、書き出しの時点でヘッダの検証（§6.1）に通るものは、**録音一式にだけ**「位置の分からない録音」として入れる（WAV は救済した音声そのものなので、捨てない）。目録では `chunks` に入れて開始サンプルを `null` にし、`omissions` には入れない（欠落ではなく、位置が分からないだけ）。連結した録音には入れない（位置を決められないため。その区間は前後の Chunk から決まる無音になる）。ヘッダの検証に通らないものは、ほかの `invalid` と同じく欠落として扱う。
+- **例外: 開始位置が不明な Chunk**（[storage.md](storage.md) §9 の照合 d。`start_sample` が `NULL` で `invalid` として登録した行）のうち、書き出しの時点でヘッダの検証（§6.1）に通るものは、**録音一式にだけ**「位置の分からない録音」として入れうる（WAV は救済した音声そのものなので、捨てない）。①**ハッシュの記録が読めて一致するもの**は、そのまま入れる。目録では `chunks` に入れて開始サンプルを `null` にし、`omissions` には入れない（欠落ではなく、位置が分からないだけ）。②**ハッシュの記録がない・読めないもの**（検証できない Chunk。基本設計 §2）は、**自動では入れない。** §3.1 の手順 7 で件数を示し、含めるかを利用者が選ぶ（既定は含めない。選ぶまで作成を始めない）。含める場合は `chunks` に開始サンプル `null`・`sha256` `null`・検証の結果 `unverified` で入れる。含めない場合は ZIP に入れず、`omissions` に、その連番を開始サンプル・サンプル数 `null`・理由 `unverified` で入れる。③**連結した録音は、開始位置が不明な Chunk が 1 つでもあれば作成を止める**（`ExportFailure.unknownChunkPosition`。ヘッダの検証・ハッシュの記録・利用者の選択によらない）。その Chunk だけを除いて前後から決まる無音で補うと、位置の分からない音声を黙って欠落にするため（基本設計 §2 の「位置が分からない検証できない WAV」）。録音一式を案内する。ヘッダの検証に通らないものは、ほかの `invalid` と同じく、録音一式では欠落として扱う。
 - 隔離したファイル（会議の `quarantine/`）・書きかけ（`.part`）・SQLite のファイルは、どの種類にも含めない。
 
 **連結した録音の計画**（基本設計 §2 の規則）:
@@ -109,9 +109,12 @@ public enum ConcatenationPlan {
     /// sources: 入れる Chunk（保存済みで、ヘッダの検証に通ったもの。ハッシュが合わないものも入れる）
     /// knownEnd: 範囲の分かっている欠落（未保存の記録の元の範囲など）を含めた、音声の終わりの位置
     /// hasUnknownLengthLoss: 最後の Chunk より後に、長さの分からない欠落（末尾の隔離など）がある
+    /// hasUnknownPositionChunk: 開始位置が不明な Chunk（storage.md §9 の照合 d）が 1 つでもある
     public static func make(
-        sources: [ConcatenationSource], knownEnd: Int64, hasUnknownLengthLoss: Bool,
+        sources: [ConcatenationSource], knownEnd: Int64, hasUnknownLengthLoss: Bool, hasUnknownPositionChunk: Bool,
     ) throws(ExportFailure) -> [ConcatenationPiece] {
+        // 位置の分からない録音は、置く位置も、除いて無音で補う区間も決められない。連結した録音は作らない
+        guard !hasUnknownPositionChunk else { throw .unknownChunkPosition }
         // 長さの分からない欠落は、推定の長さの無音で補わない。連結した録音は作らない
         guard !hasUnknownLengthLoss else { throw .unknownLengthLoss }
         var pieces: [ConcatenationPiece] = []
@@ -149,11 +152,12 @@ public enum ConcatenationPlan {
 | 無音で補う区間 | **保存済みの Chunk で覆われない区間だけ**を、同じサンプル数の無音にする。欠番・ファイル欠損・不正なヘッダ・途中の隔離は、前後の Chunk の終わりと始まりから区間が決まる。一部だけ救済した Chunk は、救済した分をそのまま入れ、残りだけが無音になる |
 | 末尾 | 範囲の分かっている欠落（未保存の記録の元の範囲、失われた未保存）が最後の Chunk より後にあれば、その終わり（`knownEnd`）までを無音にする |
 | 長さの分からない欠落 | 最後の Chunk より後に、範囲を持たない欠落（末尾の隔離など）がある場合は、**作らない**（`unknownLengthLoss`）。推定の長さで無音を補わない。録音一式は作れる |
+| 位置の分からない録音 | 開始位置が不明な Chunk が 1 つでもあれば、**作らない**（`unknownChunkPosition`）。その Chunk を除いて無音で補わない（§2 の例外の③）。録音一式は作れる |
 | 範囲の重なり | 保存済みの Chunk の範囲が重なる場合は、記録の不整合として作らない（`inconsistentRanges`）。同じ範囲を 2 回出力しない |
 | 空白区間 | 無音を入れない（長い中断で巨大になるため）。そのため、連結した録音の中の位置は、会議全体のサンプル番号（音声時刻）と一致する |
 | 大きさ | WAV のヘッダの上限（4 GiB 未満）に収まらない場合は、作らずに理由を表示する（`archiveLimitExceeded`）。16 kHz・16 bit・モノラルでは約 37 時間分に当たる |
 
-- `knownEnd` と `hasUnknownLengthLoss` は、`ExportService` が、書き出しの開始時のスナップショット（§3.4）の Chunk の一覧・未保存の記録・欠落の記録から求める。DB と `meeting.json` は読まない。
+- `knownEnd`・`hasUnknownLengthLoss`・`hasUnknownPositionChunk` は、`ExportService` が、書き出しの開始時のスナップショット（§3.4）の Chunk の一覧・未保存の記録・欠落の記録から求める。DB と `meeting.json` は読まない。
 - 連結した録音での位置（秒）は、`サンプル番号 ÷ 16,000` である。会議時刻（空白区間を含む）との対応は、[architecture.md](architecture.md) §4 の式で求める。文字起こしの書き出し（§8）に、連結した録音での位置を併記する。
 - 書き方は、WAV のヘッダ（全体のサンプル数）を先に書き、区間ごとに追記する。無音は、0 のバイト列を 1 MB ずつ追記する（全体をメモリに載せない）。注記があれば、最後に下の `LIST` チャンクを追記する。
 
@@ -214,8 +218,8 @@ public enum WAVAnnotation {
 | 4 | 必要な大きさ（下の式）を見積もり、空き容量が「必要な大きさ + 予備（200 MB）」以上であることを確かめる（BD-EXP-07）。**緊急書き出しでは行わない**（下の注記） | `insufficientSpace(requiredBytes:)`（緊急書き出しを除く） |
 | 5 | 保管中（`sealed`）の会議なら、処理中の保護クラスへ戻す（BD-EXP-08。[storage.md](storage.md) §8） | `storage` |
 | 6 | **録音を含む種類（録音一式・連結した録音）だけ**、各 Chunk を検証つきで読む（ヘッダとハッシュ。[storage.md](storage.md) §6.1）。文字起こしの種類（`transcript_text`・`transcript_markdown`）は Chunk を読まず、版のファイルの完全性だけを照合する（[transcription.md](transcription.md) §6.3） | `transcriptVersionRejected` |
-| 7 | 録音を含む種類で、ハッシュが合わない Chunk があれば、件数を画面に返し、続けるかを利用者が選ぶ（問題 `export_integrity_warning`）。続ける場合は、そのまま入れて目録に印を付ける。文字起こしの種類では行わない（Chunk の傷みは、その書き出しの中身に関わらないため、警告も続けるかの確認も出さない） | `cancelled`（やめた場合） |
-| 8 | 一時ファイルを作る（順に書く。進み具合を「済んだ Chunk の数 ÷ 全体」で流す） | `archiveLimitExceeded`・`unknownLengthLoss`・`inconsistentRanges`・`storage` |
+| 7 | 録音を含む種類で、ハッシュが合わない Chunk があれば、件数を画面に返し、続けるかを利用者が選ぶ（問題 `export_integrity_warning`）。続ける場合は、そのまま入れて目録に印を付ける。**録音一式で、ハッシュの記録がない・読めない Chunk（§2 の例外の②。開始位置が不明な Chunk のうち記録のないもの）があれば、ハッシュが合わない Chunk とは別の件数として返し、含めるかを別に選ばせる**（既定は含めない。選ぶまで作成を始めない。黙って含めない・黙って除かない。基本設計 §3）。文字起こしの種類では行わない（Chunk の傷みは、その書き出しの中身に関わらないため、警告も続けるかの確認も出さない） | `cancelled`（やめた場合） |
+| 8 | 一時ファイルを作る（順に書く。進み具合を「済んだ Chunk の数 ÷ 全体」で流す） | `archiveLimitExceeded`・`unknownLengthLoss`・`unknownChunkPosition`・`inconsistentRanges`・`storage` |
 | 9 | 一時ファイルの場所を画面へ返す。画面が共有シートを出す（§3.3） | — |
 | 10 | 共有シートの完了・取り消しで、`ExportService.finish(exportId:)` を呼ぶ。一時のディレクトリを消し、保護クラスを見直す | — |
 
@@ -237,6 +241,7 @@ public enum WAVAnnotation {
 | `insufficientSpace(requiredBytes:)` | 空き容量が足りない（緊急書き出しを除く。緊急書き出しは確認をせず、書けなければ §7 のメモリ上の経路へ移る） | `export_insufficient_space` |
 | `archiveLimitExceeded` | 4 GiB 以上・65,535 件以上（§4.1）、または連結した録音が 4 GiB 以上 | `export_unavailable` |
 | `unknownLengthLoss` | 連結した録音で、長さの分からない欠落がある | `export_audio_missing`（「録音は無事」と言わず、音声の欠落を伝え、録音一式を案内する） |
+| `unknownChunkPosition` | 連結した録音で、開始位置が不明な Chunk がある（§2 の例外の③） | `export_audio_missing`（同上。位置の分からない部分があることを伝え、録音一式を案内する） |
 | `inconsistentRanges` | 連結した録音で、Chunk の範囲が重なる | `export_unavailable` |
 | `transcriptVersionRejected` | 版のファイルが照合に通らない | `transcript_version_rejected` |
 | `cancelled` | 利用者の中止、削除による中止 | `export_failed`（利用者の中止では表示しない） |
@@ -506,7 +511,7 @@ public enum ZIPFormat {
 
 | 項目 | 決まり |
 | --- | --- |
-| 並び | ①`manifest.json` のヘッダとデータ → ②`mic/{連番}.wav` を連番の順に → ③中央ディレクトリ（同じ順） → ④終端 |
+| 並び | ①`mic/{連番}.wav` を連番の順に（各エントリのデータを書く 1 回の読み取りから、CRC-32 と書き出したバイト列の SHA-256 を計算する） → ②`manifest.json`（①で計算した SHA-256 を `exportedSHA256` に入れる。**最後のエントリ**） → ③中央ディレクトリ（同じ順） → ④終端（基本設計 §4.1・§4.3） |
 | 名前 | ASCII の固定の規則だけ（`ArchiveEntryName`）。会議タイトルを使わない。`../`・絶対パス・空の名前を作る経路がない（BD-EXP-06） |
 | 日時 | 全エントリを、会議の開始日時（UTC）に固定する。MS-DOS 形式は「時 × 2048 + 分 × 32 + 秒 ÷ 2」「（年 − 1980）× 512 + 月 × 32 + 日」。1980 年より前・2107 年より後は 1980-01-01 にする。**同じ入力から、同じバイト列になる** |
 | 上限 | ZIP64 は実装しない。全体が 4 GiB 以上、またはエントリが 65,535 件以上になる場合は、作る前に `ZIPFormat.fits` で判定して拒否する（`archiveLimitExceeded`） |
@@ -576,24 +581,68 @@ public struct ExportManifest: Equatable, Sendable, Codable {
         case lostUnsaved = "lost_unsaved"
         /// まだ保存できておらず、メモリ上にだけある（緊急書き出しで出す）
         case unsavedInMemory = "unsaved_in_memory"
+        /// ハッシュの記録がない・読めない WAV を、利用者の選択で含めなかった（§2 の例外の②）
+        case unverified
     }
 
-    /// 含めていない区間（欠落・未保存）。長さが分からない場合は sampleCount が null
+    /// 含めていない区間（欠落・未保存）。欠ける連番が続き各連番の位置と長さが決まらない場合は、続いた連番の全体を
+    /// 1 項目にする（基本設計 §2 の③。例: 連番 5〜7 の隔離・欠番・隔離）。startSample・sampleCount は全体の値で、
+    /// 分からなければ null。reasons は firstSequenceNo から lastSequenceNo までの連番ごとの理由（連番の順）で、
+    /// 件数は常に lastSequenceNo − firstSequenceNo + 1 である（初期化と復号の両方で確かめる）
     public struct Omission: Equatable, Sendable, Codable {
-        public var sequenceNo: ChunkSequence
-        public var startSample: Int64?
-        public var sampleCount: Int64?
-        public var reason: OmissionReason
+        public let firstSequenceNo: ChunkSequence
+        public let lastSequenceNo: ChunkSequence
+        public let startSample: Int64?
+        public let sampleCount: Int64?
+        public let reasons: [OmissionReason]
 
         private enum CodingKeys: String, CodingKey {
-            case sequenceNo, startSample, sampleCount, reason
+            case firstSequenceNo, lastSequenceNo, startSample, sampleCount, reasons
+        }
+
+        /// 連番の範囲が逆、または理由の件数が範囲の連番の数と違えば nil
+        public init?(
+            firstSequenceNo: ChunkSequence, lastSequenceNo: ChunkSequence, startSample: Int64?, sampleCount: Int64?,
+            reasons: [OmissionReason],
+        ) {
+            guard Self.isConsistent(first: firstSequenceNo, last: lastSequenceNo, reasonCount: reasons.count) else {
+                return nil
+            }
+            self.firstSequenceNo = firstSequenceNo
+            self.lastSequenceNo = lastSequenceNo
+            self.startSample = startSample
+            self.sampleCount = sampleCount
+            self.reasons = reasons
+        }
+
+        /// 合成の復号は件数を確かめないので、復号でも同じ条件を確かめ、合わない目録を拒否する
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let first = try container.decode(ChunkSequence.self, forKey: .firstSequenceNo)
+            let last = try container.decode(ChunkSequence.self, forKey: .lastSequenceNo)
+            let reasons = try container.decode([OmissionReason].self, forKey: .reasons)
+            guard Self.isConsistent(first: first, last: last, reasonCount: reasons.count) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .reasons, in: container, debugDescription: "理由の件数が連番の範囲と合わない",
+                )
+            }
+            firstSequenceNo = first
+            lastSequenceNo = last
+            startSample = try container.decodeIfPresent(Int64.self, forKey: .startSample)
+            sampleCount = try container.decodeIfPresent(Int64.self, forKey: .sampleCount)
+            self.reasons = reasons
+        }
+
+        private static func isConsistent(first: ChunkSequence, last: ChunkSequence, reasonCount: Int) -> Bool {
+            last.value >= first.value && reasonCount == last.value - first.value + 1
         }
 
         /// Chunk と同じく、startSample・sampleCount は欄を必ず書き、nil は明示の null にする
         /// （受け取った側が「欄がない」と「長さ・位置が分からない」を取り違えない）
         public func encode(to encoder: any Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(sequenceNo, forKey: .sequenceNo)
+            try container.encode(firstSequenceNo, forKey: .firstSequenceNo)
+            try container.encode(lastSequenceNo, forKey: .lastSequenceNo)
             if let startSample {
                 try container.encode(startSample, forKey: .startSample)
             } else {
@@ -604,7 +653,7 @@ public struct ExportManifest: Equatable, Sendable, Codable {
             } else {
                 try container.encodeNil(forKey: .sampleCount)
             }
-            try container.encode(reason, forKey: .reason)
+            try container.encode(reasons, forKey: .reasons)
         }
     }
 
@@ -667,7 +716,7 @@ public struct ExportManifest: Equatable, Sendable, Codable {
 | `finalizationMode` | 確定方式（`barrier`・`acknowledged_loss`）。確定待ちなら `null` |
 | `stop` | 停止の記録: 停止理由（`StopReason` の rawValue: `manual`・`interruption_unresumed`・`no_input`・`disk_full`・`write_failed`・`terminated`。[architecture.md](architecture.md) §5）と検出時刻（UTC の経過ミリ秒）。書き出しの開始時のスナップショットの会議のメタデータ（§3.4 の `ExportSnapshot.metadata` の停止の記録。保存の actor のメモリ上の状態で、`meeting.json` の `stop` と同じ値）から写す。停止を記録していなければ `null`。実機試験（TST-DEV-05・06、DV-INT-12）は停止理由をこの欄から読む（[device-test-design.md](../04-test-records/device-test-design.md) §4） |
 | `chunks` | 入れた Chunk ごとに、連番・開始サンプル・サンプル数・保存時の SHA-256・検証の結果（`verified`・`hash_mismatch`・`unverified`）。WAV は連番で対応する（`mic/{連番}.wav`）。**位置の分からない録音**（§2 の例外）は開始サンプルが `null` で、保存時のハッシュの記録を読めなければ SHA-256 も `null`・検証の結果は `unverified` になる。開始サンプルが分かっている Chunk は、常に数値である。位置の分からない録音のサンプル数は `totalSamples` に数えず、`totalSamplesIsPartial` を `true` にする |
-| `omissions` | 入れていない区間ごとに、連番・開始サンプル・サンプル数（分からなければ `null`）・理由（欠番・ファイル欠損・不正なヘッダ・隔離・失われた未保存・メモリ上の未保存） |
+| `omissions` | 入れていない区間ごとに、連番の範囲（`firstSequenceNo`・`lastSequenceNo`。1 つなら同じ値）・全体の開始サンプル・全体のサンプル数（分からなければ `null`）・連番ごとの理由（`reasons`。連番の順で、件数は範囲の連番の数。欠番・ファイル欠損・不正なヘッダ・隔離・失われた未保存・メモリ上の未保存・検証できないので含めなかった）。欠ける連番が続き、各連番の位置と長さが決まらない場合は、全体を 1 項目にする（基本設計 §2 の③。例: 連番 5〜7 が隔離・欠番・隔離なら、`firstSequenceNo` 5・`lastSequenceNo` 7・`reasons` `["quarantined", "missing_sequence", "quarantined"]`） |
 | `gaps` | 空白区間（位置・長さ・理由・開始日時。閉じた時刻が届いた時刻による上限かの印 `endIsArrivalBound`。真なら長さは上限で、直後の音声と時間軸の上で重なりうる。[recording.md](recording.md) §4.1） |
 | `routes` | 入力経路の履歴（種別・sample rate・チャンネル数・理由）。機器の名前は、アプリが記録していないので入らない |
 
@@ -724,7 +773,7 @@ public struct ArchiveWriter {
 
 - メモリに載せるのは、1 エントリ分（1 つの Chunk は最大 960,044 バイト）だけである。全体をメモリに載せない（BD-EXP-02）。
 - CRC-32 は、OS 同梱の zlib（1.2.12）の `crc32` で計算する。エントリのデータを読んだ時点で値が分かるので、ヘッダを後から書き直さない。
-- 目録は、全 Chunk の検証の結果が要るので、**先に全 Chunk を検証してから**作る（§3.1 の手順 6）。ZIP の書き込みでは、目録 → Chunk の順に書き、Chunk の中身は、このときにもう一度読む。
+- 目録は、全 Chunk の検証の結果（§3.1 の手順 6）と、ZIP に書いた WAV のバイト列の SHA-256 が要る。ZIP の書き込みでは、**WAV のエントリを連番の順にすべて書いてから、目録を最後のエントリとして書く**（基本設計 §4.1・§4.3）。WAV の中身はこのときにもう一度読み、その 1 回の読み取りから CRC-32 と書き出したバイト列の SHA-256（`exportedSHA256`）を計算する。目録のために WAV を読み直さない。
 - 書き込み先は `tmp/export/{meetingId}/{exportId}/{外側のファイル名}` である。作成は `FileSystem.create`（保護クラス「最初のロック解除まで」。[storage.md](storage.md) §4.1）で行う。
 
 ---
@@ -993,14 +1042,14 @@ public enum TranscriptLine {
 | 10 | 連結した録音（結合） | 全体のサンプル数が計画と一致し、`AVAudioFile` で開けること。欠落した区間が無音であること | FR-EXP-01 |
 | 11 | 完全性（結合） | Chunk を 1 バイト変えてから書き出す。警告が出て、目録に印が付くこと。版のファイルを変えると、文字起こしの書き出しが拒否されること | SEC-INT-01・03 |
 | 12 | 未保存の Chunk がある会議（結合） | 案内が出ること。ZIP に未保存の Chunk が入らず、目録の `omissions` に入ること。連結した録音で、その区間が無音になること | FR-EXP-01 |
-| 13 | 長さの分からない欠落（結合） | 連結した録音が作られず、理由が出ること。録音一式は作れ、目録に長さ `null` で入ること（目録の JSON に `omissions` の `sampleCount` の欄が省かれずに `null` として現れる）。文字起こしが長さを書かないこと | FR-EXP-01 |
+| 13 | 長さの分からない欠落（結合） | 連結した録音が作られず、理由が出ること。録音一式は作れ、目録に長さ `null` で入ること（目録の JSON に `omissions` の `sampleCount` の欄が省かれずに `null` として現れる）。文字起こしが長さを書かないこと。連番 5〜7 が隔離・欠番・隔離で続く会議で、`omissions` が 1 項目（`firstSequenceNo` 5・`lastSequenceNo` 7・全体の開始サンプルとサンプル数・`reasons` が `quarantined`・`missing_sequence`・`quarantined`）になること。理由の件数が連番の範囲と合わない `Omission` は作れず（初期化が nil）、そのような目録の JSON は復号で拒否されること | FR-EXP-01 |
 | 14 | 一時ファイル（結合） | 完了・取り消し・失敗・中止のそれぞれで、`tmp/export/` に何も残らないこと。起動時の復旧で消えること | SEC-DAT-06 |
 | 15 | 削除との関係（結合） | 削除を始めた会議の書き出しが拒否されること。書き出し中の会議を削除すると、中止の完了の後に `tmp/export/{meetingId}/` が消え、ほかの会議の一時ファイルが残ること | TST-SEC-05 |
 | 16 | 容量（結合） | 緊急書き出し以外の種類で、空き容量が足りないとき、作成を始めずに `insufficientSpace` を返すこと | FR-EXP-01 |
 | 17 | 緊急書き出し（結合） | 書き込みを失敗させてメモリに保持させ、書き出した WAV が再生できること。保持が解放されないこと。次の 3 つのそれぞれで `insufficientSpace`・`storage` を返さずにメモリ上のデータの経路になり、一時ファイルが残らないこと: ①一時のディレクトリの作成の失敗、②一時ファイルの書き込みの失敗、③一時ファイルの同期の失敗（どれも `FaultInjectingFileSystem`）。あわせて、空き容量が予備（200 MB）より少ない（`FixedFreeSpace` で 199 MB）だけで書き込みは成功する場合は、事前の確認をせずに一時ファイルの経路で渡し、`insufficientSpace` を返さないこと。複数の Chunk の ZIP の目録で、各 Chunk の `exportedSHA256` が書き出した WAV のハッシュと一致し、`sha256` が `null`・`verification` が `unverified` であること | TST-SAV-04 |
 | 20 | 連結した録音の注記 | `ICMT` の本文の長さが偶数・奇数のそれぞれで、§2 の表のバイト配置（詰め物の有無）になること。RIFF の大きさがファイル全体 − 8 と一致し、`data` が 44 バイト目から始まること。上限の判定が注記の長さ（詰め物を含む）で変わること。ASCII 以外の本文を拒否すること | FR-EXP-01、SEC-INT-01 |
 | 21 | スナップショット（結合） | §3.4 の試験の行 | FR-EXP-01 |
-| 22 | 位置の分からない録音（結合） | ヘッダの検証に通る開始位置が不明な Chunk（ハッシュの記録あり・なしの 2 通り）が、録音一式に `mic/{連番}.wav` として入り、目録の `chunks` に開始サンプル `null`（記録なしでは SHA-256 も `null`・`unverified`）で載り（目録の JSON に `startSample`・`sha256` の欄が省かれずに `null` として現れる）、`omissions` に入らないこと。開始位置が分かっている Chunk の開始サンプルが数値のままであること。連結した録音には入らないこと。ヘッダの検証に通らないものは `omissions` に入ること。確定待ちの会議の目録で、`finalizationMode` の欄が省かれずに `null` として現れること | FR-EXP-01 |
+| 22 | 位置の分からない録音（結合） | ヘッダの検証に通る開始位置が不明な Chunk で、ハッシュの記録があり一致するものは、選択を求めずに録音一式に `mic/{連番}.wav` として入り、目録の `chunks` に開始サンプル `null` で載り（目録の JSON に `startSample` の欄が省かれずに `null` として現れる）、`omissions` に入らないこと。ハッシュの記録がない・読めないものは、手順 7 で別の件数として示され、選ぶまで作成が始まらないこと。含めると選べば `chunks` に開始サンプル `null`・SHA-256 `null`・`unverified` で載り、含めないと選べば（既定）ZIP に入らず `omissions` に開始サンプル・サンプル数 `null`・理由 `unverified` で入ること。開始位置が分かっている Chunk の開始サンプルが数値のままであること。連結した録音は、開始位置が不明な Chunk が 1 つでもあれば（記録の有無・選択によらず）作成を始めずに `unknownChunkPosition` を返し、問題 `export_audio_missing` が出ること。ヘッダの検証に通らないものは `omissions` に入ること。確定待ちの会議の目録で、`finalizationMode` の欄が省かれずに `null` として現れること | FR-EXP-01 |
 | 23 | 文字起こしの書き出しと Chunk の傷み（結合） | ハッシュが合わない Chunk がある会議で、文字起こしの書き出しが Chunk を読まず、`export_integrity_warning` も続けるかの確認も出さずに完了すること。版のファイルを変えると拒否されること | FR-EXP-02、SEC-INT-03 |
 | 18 | 古い応答（単体） | 前の書き出し ID の進み具合・完了が、`ExportStore` に捨てられること | TST-GEN-05 |
 | 19 | UI テスト: 警告 | 警告を了承しないと、共有シートが出ないこと | FR-EXP-03 |
@@ -1099,7 +1148,7 @@ public enum TranscriptLine {
 | 120 分の録音一式を作るのにかかる時間 | 測っていない | 書き出しの実装（進み具合を表示する） |
 | Markdown のエスケープの対象の文字が、十分である | 一般的な記法の文字を対象にした。表示するアプリの方言による | 書き出した Markdown を、代表的なアプリで開いて確かめる |
 | 連結した録音の上限（4 GiB 未満。約 37 時間分） | 実用上は届かない | — |
-| 2026-11-27〜30 に変えた・足したコード片（§4.2 の `ExportManifest.stop`（11-30）、§2 の `WAVAnnotation`、§3.4 の `ExportSnapshot`・`ExportSource`、§4.2 の `ExportManifest.Chunk` の `startSample`・`sha256` の省略可能化と `encode(to:)`・`Verification.unverified`、§8 の `MarkdownEscaper` のスカラーでの比較）がビルドできる | ビルドしていない（§10.3 の確認は、それより前の版のもの） | 書き出しの実装の最初にビルドとテストで確かめ、本書を直す |
+| 2026-11-27〜12-01 に変えた・足したコード片（12-01 に変えた §2 の `ConcatenationPlan.make` の `hasUnknownPositionChunk` と、§4.2 の `ExportManifest.Omission` の連番の範囲・連番ごとの理由・`init?`・`init(from:)`・`OmissionReason.unverified`、§4.2 の `ExportManifest.stop`（11-30）、§2 の `WAVAnnotation`、§3.4 の `ExportSnapshot`・`ExportSource`、§4.2 の `ExportManifest.Chunk` の `startSample`・`sha256` の省略可能化と `encode(to:)`・`Verification.unverified`、§8 の `MarkdownEscaper` のスカラーでの比較）がビルドできる | ビルドしていない（§10.3 の確認は、それより前の版のもの） | 書き出しの実装の最初にビルドとテストで確かめ、本書を直す |
 
 ---
 

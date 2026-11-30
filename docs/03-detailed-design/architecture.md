@@ -861,7 +861,7 @@ public actor RecordingPipelineSkeleton {
 | 保存 | `StorageFailure` | 種類（`StorageFailureKind` 11 種）・段（`StorageStage` 16 種）・OS の結果コード | 下のコード |
 | 確定 | `FinalizationBlocker` | 欠番・ファイル欠損・不正なヘッダ・隔離・ハッシュ不一致・メモリ上の未保存・失われた未保存・確定中（登録も未保存の記録もない）・長さが不明な欠落 | [storage.md](storage.md) §6 |
 | 文字起こし | `TranscriptionFailureClass` | 基本設計 transcription.md §4.2 の 7 分類 | [transcription.md](transcription.md) §5 |
-| 書き出し | `ExportFailure` | 録音中・削除中・容量不足・上限超過・長さが不明な欠落・範囲の不整合・版の破損・中止・保存の失敗 | [export.md](export.md) §3 |
+| 書き出し | `ExportFailure` | 録音中・削除中・容量不足・上限超過・長さが不明な欠落・位置が不明な Chunk・範囲の不整合・版の破損・中止・保存の失敗 | [export.md](export.md) §3 |
 | 永続データ | `PersistedDataError` | 形式の版・不正な値・欠けた項目・壊れた形式 | §3.2 |
 
 ```swift
@@ -944,14 +944,14 @@ public enum RecordingIssue: Equatable, Sendable {
 | DB を退避して作り直し、照合でハッシュの合わない Chunk・ハッシュの記録を読めない Chunk・作り直した会議で隔離した書きかけが 3 つとも 0 件 | `database_rebuilt` | ファイルから作り直した。傷んだ Chunk・隔離した書きかけは見つからなかった（欠けている Chunk・ファイルは数えていないので、「録音は無事」と言わない。欠けている範囲は確定待ちの表示で示す） |
 | DB を退避して作り直し、照合でハッシュの合わない Chunk・ハッシュの記録を読めない Chunk・作り直した会議で隔離した書きかけのどれかが 1 件以上（件数は復旧の結果の 3 つの数の和。[storage.md](storage.md) §9） | `database_rebuilt_damaged` | 「録音は無事」と言わない。傷んだ Chunk・復元できなかった書きかけ（件数を示す）が見つかった。残りは無事 |
 | エンジンの可否が `available` 以外 | `engine_unavailable` | 文字起こしを使えないことは、録音に影響しない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない） |
-| 文字起こしの延期（高温・低電力・録音中） | `transcription_deferred` | 録音は無事 |
+| 文字起こしの延期（高温・低電力・録音中） | `transcription_deferred` | 文字起こしを見合わせても、録音は変わらない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない） |
 | `transcribe_chunk` が `failed` | `transcription_segment_failed` | 文字起こしの失敗は、録音を変えない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない）。その区間は再試行できる |
 | `merge_transcript` が `failed` | `merge_failed` | 文字起こしの結果をまとめる失敗は、録音を変えない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない）。以前の版を表示している |
 | 版のファイルの照合の失敗・`ExportFailure.transcriptVersionRejected` | `transcript_version_rejected` | 版のファイルが使えないことは、録音を変えない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない）。再文字起こしで作り直せる |
 | `ExportFailure.insufficientSpace` | `export_insufficient_space` | 書き出しを始めていないので、アプリの中の録音は変わっていない（欠落のある会議でも起きるので、「録音は無事」と言わない） |
 | 書き出し前のハッシュ不一致 | `export_integrity_warning` | 録音の一部が保存時と異なる |
-| `ExportFailure` の録音中・削除中・上限超過・範囲の不整合 | `export_unavailable` | 録音は無事 |
-| `ExportFailure.unknownLengthLoss` | `export_audio_missing` | 「録音は無事」と言わない。長さの分からない欠落があり、その部分の音声は失われている。録音一式なら書き出せる |
+| `ExportFailure` の録音中・削除中・上限超過・範囲の不整合 | `export_unavailable` | 書き出しを始めていないので、アプリの中の録音は変わっていない（欠落のある会議でも起きるので、「録音は無事」と言わない） |
+| `ExportFailure.unknownLengthLoss`・`unknownChunkPosition` | `export_audio_missing` | 「録音は無事」と言わない。位置か長さの分からない部分があり、連結した録音にできない（長さの分からない欠落なら、その部分の音声は失われている）。録音一式なら書き出せる |
 | `ExportFailure.cancelled`・`storage` | `export_failed` | 録音の無事を言わない（欠落のある会議でも起きる）。書き出しの失敗・中止で、アプリの中の録音と文字起こしは書き出しの前から変わっていない |
 | 削除の完了を確認できない | `deletion_incomplete` | 次の起動で続きを行う |
 
