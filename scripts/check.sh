@@ -81,6 +81,7 @@ STAGED_TREE=""  # --staged のとき、ステージした内容を元の相対�
 STAGED_GITLEAKS_CONFIG=""  # --staged のとき、インデックスにある .gitleaks.toml を書き出す一時ファイル
 STAGED_DOCS_TREE=""  # --staged のとき、文書の整合の検査のためにインデックス全体を書き出す一時ディレクトリ
 STAGED_SECRETS_TREE=""  # --staged のとき、秘密情報の検査のためにステージした blob をそのまま書き出す一時ディレクトリ
+STAGED_CHECKER_DIR=""  # --staged のとき、ステージした scripts/check-tracked-files.py を書き出す一時ディレクトリ
 STAGED_INDEX_TREE=""  # --staged のとき、開始時のインデックスのツリー（終了時に同じであることを確かめる）
 STAGED_HEAD=""  # --staged のとき、開始時の HEAD のコミット（HEAD がまだないなら空。終了時に同じであることを確かめる）
 STAGED_BASE=""  # --staged のとき、ステージしたファイルを選ぶ基点（開始時の HEAD。HEAD がまだないなら空のツリー）
@@ -178,6 +179,7 @@ on_exit() {
   if [ -n "$STAGED_GITLEAKS_CONFIG" ]; then remove_or_report "$STAGED_GITLEAKS_CONFIG"; fi
   if [ -n "$STAGED_DOCS_TREE" ]; then remove_or_report "$STAGED_DOCS_TREE"; fi
   if [ -n "$STAGED_SECRETS_TREE" ]; then remove_or_report "$STAGED_SECRETS_TREE"; fi
+  if [ -n "$STAGED_CHECKER_DIR" ]; then remove_or_report "$STAGED_CHECKER_DIR"; fi
   if [ -n "$STAGED_TOOLS" ]; then remove_or_report "$STAGED_TOOLS"; fi
   if [ -n "$RUN_TOOLS" ]; then remove_or_report "$RUN_TOOLS"; fi
   if [ -n "$STAGED_INDEX_COPY" ]; then remove_or_report "$STAGED_INDEX_COPY"; fi
@@ -453,8 +455,8 @@ title() {
     0) echo "開発ツールの版" ;;
     1) echo "整形（SwiftFormat）" ;;
     2) echo "静的解析（SwiftLint）" ;;
-    3) echo "秘密情報の検出（gitleaks）" ;;
-    4) echo "プロジェクト設定と Info.plist" ;;
+    3) echo "秘密情報の検出（gitleaks）と、録音データの混入" ;;
+    4) echo "プロジェクト設定・Info.plist・プライバシーマニフェスト" ;;
     5) echo "依存" ;;
     6) echo "ビルド" ;;
     7) echo "単体・結合テスト" ;;
@@ -500,6 +502,12 @@ step_2() {
     esac
     # 作業ツリーではなくステージした内容で試験する。入れ子の設定の列挙（git ls-files）もインデックスに対して行う
     prepare_rules_tree
+    # 実行する試験のスクリプトは、書き出した場所の中の通常の実行できるファイルであること（手順 10 の verify-docs.py と同じ）。
+    # ステージした scripts かその中の test-lint-rules.py がシンボリックリンクなら、書き出した場所の外を実行しうる
+    if [ -L "$STAGED_TREE/scripts" ] || [ -L "$STAGED_TREE/scripts/test-lint-rules.py" ] \
+      || [ ! -f "$STAGED_TREE/scripts/test-lint-rules.py" ] || [ ! -x "$STAGED_TREE/scripts/test-lint-rules.py" ]; then
+      fail "ステージした scripts/test-lint-rules.py が通常の実行できるファイルでない（シンボリックリンク・実行権限なしなど）"
+    fi
     (cd "$STAGED_TREE" && GIT_DIR="$(git -C "$ROOT" rev-parse --absolute-git-dir)" GIT_WORK_TREE="$STAGED_TREE" \
       "$STAGED_TREE/scripts/test-lint-rules.py" --staged)
     return 0
@@ -530,8 +538,35 @@ step_3() {
   else
     # 全履歴の検査は、自己試験（test-checks.py gitleaks）と同じコマンドで行う
     scripts/gitleaks-history.sh .
-    scripts/test-checks.py gitleaks
+    scripts/test-checks.py gitleaks tracked
   fi
+  # 録音データ・試験の DB・秘密情報のファイルが、インデックス（ステージした分を含む）に入っていないこと（SEC-SUP-04）
+  if [ "$STAGED" = 1 ]; then
+    run_staged_tracked_files_check
+  else
+    scripts/check-tracked-files.py
+  fi
+}
+
+# --staged の手順 3 の録音データの混入の検査を、ステージした scripts/check-tracked-files.py で実行する（ステージしていない
+# 作業ツリーの変更で検査を変えない。手順 10 の verify-docs.py と同じ）。インデックスで通常の実行できるファイル（100755。
+# シンボリックリンクでない）であることを確かめてから、blob を一時ディレクトリへ書き出して実行する。検査するのは --root の
+# リポジトリのインデックスで、GIT_INDEX_FILE（部分的なコミットのフックが渡すインデックス）はそのまま引き継ぐ。
+# 一時ディレクトリは STAGED_CHECKER_DIR に登録し、正常な終了・chmod などの失敗・中断のどれでも on_exit が削除する
+run_staged_tracked_files_check() {
+  local entry status=0
+  entry=$(git ls-files -s -- scripts/check-tracked-files.py) || fail "ステージした scripts/check-tracked-files.py の項目を取得できない"
+  case $entry in
+    "100755 "*) ;;
+    *) fail "ステージした scripts/check-tracked-files.py が通常の実行できるファイルでない（シンボリックリンク・実行権限なし・未追跡など）" ;;
+  esac
+  STAGED_CHECKER_DIR=$(mktemp -d)
+  if ! git cat-file blob :scripts/check-tracked-files.py > "$STAGED_CHECKER_DIR/check-tracked-files.py"; then
+    fail "ステージした scripts/check-tracked-files.py を読めない"
+  fi
+  chmod 755 "$STAGED_CHECKER_DIR/check-tracked-files.py"
+  "$STAGED_CHECKER_DIR/check-tracked-files.py" --root "$ROOT" || status=$?
+  return "$status"
 }
 
 step_4() {

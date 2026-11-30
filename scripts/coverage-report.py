@@ -54,6 +54,10 @@ def target_text(value: Decimal) -> str:
     return (text.rstrip("0").rstrip(".") if "." in text else text) or "0"
 
 
+# Sources の下で数えないターゲット（テストだけが使う差し替えの部品。dev-environment.md §4.4）
+TEST_SUPPORT = "MinutesTestSupport"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Package のカバレッジの集計")
     parser.add_argument("report", type=Path)
@@ -66,8 +70,11 @@ def main() -> int:
         parser.error(f"--measured-sources が絶対パスでない: {arguments.measured_sources}")
     sources = arguments.measured_sources if arguments.measured_sources is not None else os.path.realpath(arguments.sources)
     try:
-        files = json.loads(arguments.report.read_text(encoding="utf-8"),
-                           object_pairs_hook=reject_duplicate_keys)["data"][0]["files"]
+        data = json.loads(arguments.report.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)["data"]
+        # swift test の記録は 1 つの塊だけを持つ。複数の塊は、どれを集計するか決まらないので読めないものとする（先頭だけを数えない）
+        if not isinstance(data, list) or len(data) != 1:
+            raise ValueError(f"data の塊がちょうど 1 つでない（{len(data) if isinstance(data, list) else type(data).__name__}）")
+        files = data[0]["files"]
         # 数える対象かは、記録したパスで決める（現在のファイルシステムのシンボリックリンクをたどらない）。swift test の記録は
         # Package の起点を実体のパスに解決し、起点の中のパスはそのまま書く（2026-11-22 に一時的に置いた Package で、/tmp を
         # 経由して指定しても /private/tmp の起点になり、Sources の中のシンボリックリンクのファイルはリンクのパスのまま記録される
@@ -82,6 +89,9 @@ def main() -> int:
                 raise ValueError(f"記録したパスが絶対パスでない: {filename!r}")
             normalized = os.path.normpath(filename)
             if not normalized.startswith(prefix):
+                continue
+            # 試験の支援のターゲット（Sources/MinutesTestSupport）は本体ではないので数えない（本体の 6 つのターゲットだけを数える）
+            if normalized.startswith(prefix + TEST_SUPPORT + os.sep):
                 continue
             # 同じファイルを 2 回数えない（どちらの記録が正しいか決まらない）
             if normalized in counted:
