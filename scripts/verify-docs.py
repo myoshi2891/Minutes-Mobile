@@ -93,15 +93,8 @@ REFERENCE_LINK = re.compile(r"\[([^\]]*)\]\[([^\]]*)\]")
 SHORTCUT_LINK = re.compile(r"(?<![\\\]])\[(?!\^)([^\[\]]+)\](?![\[(])")
 # インラインのコード（`…`・``…``。開始と同じ長さのバッククォートで閉じる）。中のリンクの書き方はリンクにならない
 CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
-# 段落の中で行をまたぐインラインのコード（CommonMark。改行も中身に含む）と、同じ行で閉じる HTML のコメントを、文の順に探す。
-# 先に始まった方が勝つ: コメントの中の逆引用符はコードの区切りにせず、先に始まったコードの中のコメントの形はコメントにしない。
-# 扱うコメントは同じ行で閉じるものだけである（INLINE_COMMENT と同じ範囲）。段落の途中で開いて後の行で閉じるコメントは、
-# ここではコメントとして扱わない（その中の逆引用符はコードの区切りとして読む。既知の限界）
-# コードの外のバックスラッシュのエスケープ（「\`」「\\」）は先に 1 つの塊として読み、そのまま残す: エスケープした逆引用符は
-# 文字どおりでコードを開かない（間のリンクを隠さない）。「\\」を塊にするので、その後の逆引用符はコードを開く。
-# コードの中のバックスラッシュは文字どおり（CommonMark）なので、先に始まったコードの中ではエスケープとして読まない（`C:\` で閉じる）
-PARAGRAPH_CODE_SPAN = re.compile(
-    r"(?P<escape>\\[\\`])|(?P<comment><!--[^\n]*?-->)|(?<!`)(?P<ticks>`+)(?!`)(.+?)(?<!`)(?P=ticks)(?!`)", re.DOTALL)
+# 逆引用符の連続（インラインのコードの区切りの候補。mask_code_spans が使う）
+BACKTICK_RUN = re.compile(r"`+")
 DETAILED_MAPPING = "要件 ID ↔ テスト"
 # 対応表で検査・試験を書く列の見出しに含まれる語
 TEST_COLUMN_WORDS = ("試験", "検査", "テスト")
@@ -638,6 +631,105 @@ class Opener:
         self.active = True
 
 
+def inline_link_tail(text: str, position: int) -> Optional[Tuple[str, int]]:
+    """リンクの文を閉じる「]」の直後（position）から、インラインのリンクの「(リンク先 タイトル)」を読む。成立すれば
+    （リンク先, 閉じる「)」の位置）を、成立しなければ None を返す。link_destinations と mask_code_spans が同じ規則で使う。
+
+    リンク先は山括弧で囲んだもの（<…>）か、空白を含まず括弧の対がとれたもの（design(v2).md の「)」をリンクの終わりと
+    取り違えない。CommonMark と同じ）。その後にタイトルを書ける。text は同じ段落の中だけ（改行を含みうる）。
+    """
+    if not text.startswith("(", position):
+        return None
+    at = position + 1
+    # 「(」の直後の空白と改行は読み飛ばす（CommonMark。「[設計]( missing.md)」もリンクとして確かめる）
+    while at < len(text) and text[at] in " \t\n":
+        at += 1
+    if text.startswith("<", at):
+        close = text.find(">", at)
+        if close < 0 or re.search(r"[<\n]", text[at + 1:close]) or close == at + 1:
+            return None
+        destination = text[at:close + 1]
+        at = close + 1
+    else:
+        begin, depth = at, 0
+        while at < len(text) and not text[at].isspace():
+            # エスケープした文字（「\(」「\)」など）は括弧の対として数えない（CommonMark）。エスケープは check_link が戻す
+            if text[at] == "\\" and at + 1 < len(text) and text[at + 1] in ASCII_PUNCTUATION:
+                at += 2
+                continue
+            if text[at] == "(":
+                depth += 1
+            elif text[at] == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+            at += 1
+        if depth != 0 or at == begin:
+            return None
+        destination = text[begin:at]
+    title = LINK_TITLE.match(text, at)
+    if title:
+        at = title.end()
+    while at < len(text) and text[at].isspace():
+        at += 1
+    return (destination, at) if text.startswith(")", at) else None
+
+
+def mask_code_spans(text: str) -> str:
+    """段落の文（続きの行を改行でつないだもの）の、インラインのコードを空白に置き換え、HTML のコメントを除いて返す。
+    どちらも改行は残す（呼び出し側が行に戻し、診断の行番号を保つ）。
+
+    文の順に読み、先に始まったものが勝つ（CommonMark）:
+    - コードの外のバックスラッシュのエスケープ（「\」と ASCII の記号）は 2 文字の塊として残す。エスケープした逆引用符は
+      コードを開かず、エスケープした「<」はコメントを開かず、エスケープした「[」「]」はリンクの括弧にならない。
+    - コメント（<!-- … -->）は行をまたいでよい。中の逆引用符はコードの区切りにしない。閉じていなければ文字のまま読む。
+    - 逆引用符の連続は、同じ長さの連続で閉じるインラインのコードを開く（改行も中身に含む）。コードの中のバックスラッシュは
+      文字どおりで、中のコメントの形はコメントにしない。閉じる連続がなければ文字のまま読む。
+    - リンクの文を閉じる「]」に、成立するリンク先とタイトル（inline_link_tail）が続けば、閉じる「)」までをそのまま残す。
+      リンク先・タイトルの中の逆引用符はコードの区切りにしない（「]」の前に始まったコードは、そのまま「]」を含む）。
+    """
+    out: List[str] = []
+    position = 0
+    openers = 0  # 閉じていない「[」の数（リンクの文を閉じる「]」の判定に使う）
+    while position < len(text):
+        char = text[position]
+        following = text[position + 1:position + 2]
+        if char == "\\" and following and following in ASCII_PUNCTUATION:
+            out.append(text[position:position + 2])
+            position += 2
+            continue
+        if text.startswith("<!--", position):
+            close = text.find("-->", position + 4)
+            if close >= 0:
+                out.append("\n" * text.count("\n", position, close + 3))
+                position = close + 3
+                continue
+        if char == "`":
+            run = BACKTICK_RUN.match(text, position)
+            assert run is not None
+            closing = next((found for found in BACKTICK_RUN.finditer(text, run.end())
+                            if len(found.group(0)) == len(run.group(0))), None)
+            if closing is None:
+                out.append(run.group(0))
+                position = run.end()
+                continue
+            out.append("".join("\n" if item == "\n" else " " for item in text[position:closing.end()]))
+            position = closing.end()
+            continue
+        if char == "[":
+            openers += 1
+        elif char == "]" and openers:
+            openers -= 1
+            tail = inline_link_tail(text, position + 1)
+            if tail is not None:
+                out.append(text[position:tail[1] + 1])
+                position = tail[1] + 1
+                continue
+        out.append(char)
+        position += 1
+    return "".join(out)
+
+
 def link_destinations(line: str, openers: Optional[List[Opener]] = None,
                       following: Sequence[str] = ()) -> Tuple[List[str], List[Opener], List[str]]:
     """行の中のインラインのリンクのリンク先と、行末で開いたままの「[」と、リンク先とタイトルの中を空白にした行（following を含む）を返す。
@@ -667,41 +759,11 @@ def link_destinations(line: str, openers: Optional[List[Opener]] = None,
         if char != "]" or not stack:
             continue
         opener = stack.pop()
-        if not opener.active or not text.startswith("(", position):
+        if not opener.active:
             continue
-        at = position + 1
-        # 「(」の直後の空白と改行は読み飛ばす（CommonMark。「[設計]( missing.md)」もリンクとして確かめる。text は同じ段落の中だけ）
-        while at < len(text) and text[at] in " \t\n":
-            at += 1
-        if text.startswith("<", at):
-            close = text.find(">", at)
-            if close < 0 or re.search(r"[<\n]", text[at + 1:close]) or close == at + 1:
-                continue
-            destination = text[at:close + 1]
-            at = close + 1
-        else:
-            begin, depth = at, 0
-            while at < len(text) and not text[at].isspace():
-                # エスケープした文字（「\(」「\)」など）は括弧の対として数えない（CommonMark）。エスケープは check_link が戻す
-                if text[at] == "\\" and at + 1 < len(text) and text[at + 1] in ASCII_PUNCTUATION:
-                    at += 2
-                    continue
-                if text[at] == "(":
-                    depth += 1
-                elif text[at] == ")":
-                    if depth == 0:
-                        break
-                    depth -= 1
-                at += 1
-            if depth != 0 or at == begin:
-                continue
-            destination = text[begin:at]
-        title = LINK_TITLE.match(text, at)
-        if title:
-            at = title.end()
-        while at < len(text) and text[at].isspace():
-            at += 1
-        if text.startswith(")", at):
+        tail = inline_link_tail(text, position)
+        if tail is not None:
+            destination, at = tail
             found.append(destination)
             rest = rest[:position + 1] + re.sub(r"[^\n]", " ", rest[position + 1:at]) + rest[at:]
             position = at + 1  # リンク先の中の括弧を、リンクの文の括弧と数えない
@@ -744,8 +806,39 @@ def is_separator(line: str) -> bool:
 # 新しいブロックの始まりの行（引用・ATX の見出し・箇条書き・番号付きの箇条書き。字下げは空白 0〜3 個）。
 # GFM では表はこれらのブロックの始まりで終わるので、「|」を含んでいても表の行にしない
 BLOCK_START = re.compile(r"^ {0,3}(?:>|#{1,6}(?:\s|$)|[-+*]\s|\d{1,9}[.)]\s)")
-# 引用の印（入れ子を含む）。段落の続きは、印を除いた本文で判定する
-QUOTE_PREFIX = re.compile(r"^(?: {0,3}>[ \t]?)+")
+# 引用の印 1 つ（字下げは空白 0〜3 個）。印の後の空白 1 個は quote_prefix が桁で扱う
+QUOTE_MARKER = re.compile(r" {0,3}>")
+
+
+def quote_prefix(line: str) -> Tuple[int, str]:
+    """行頭の引用の印（入れ子を含む）の数と、印を除いた本文を返す。段落の続きは、印を除いた本文で判定する。
+
+    印の後の任意の空白は 1 桁だけを消費する（CommonMark）。印の後がタブなら、タブの幅（4 桁ごとの位置まで）のうち 1 桁だけを
+    印の一部とし、残りの桁を同じ数の空白として本文の頭に残す（「>\t  コード」の本文は字下げ 4 桁で、字下げしたコードになる）。
+    本文の頭の字下げのタブも、行の中の実際の桁で空白に展開する（本文だけを展開すると、タブの幅が変わるため）。
+    """
+    depth = 0
+    column = 0
+    rest = line
+    while True:
+        found = QUOTE_MARKER.match(rest)
+        if not found:
+            break
+        depth += 1
+        column += found.end()
+        rest = rest[found.end():]
+        if rest.startswith(" "):
+            rest = rest[1:]
+            column += 1
+        elif rest.startswith("\t"):
+            width = 4 - column % 4
+            rest = " " * (width - 1) + rest[1:]
+            column += 1
+    if not depth:
+        return 0, line
+    indent = len(rest) - len(rest.lstrip(" \t"))
+    expanded = (" " * column + rest[:indent]).expandtabs(4)[column:]
+    return depth, expanded + rest[indent:]
 
 
 # 表を終わらせる行（空行・新しいブロックの始まり・HTML のコメントの始まり・区切りの線）。GFM と同じく、表は
@@ -1203,14 +1296,13 @@ class Checker:
             stripped: List[Tuple[int, str]] = []
             quote_depth = 0  # 前の行の引用の深さ（「>」の数）
             for number, line, inside, _ in fenced_lines(text):
-                marker = None if inside or number in hidden or number in quoted else QUOTE_PREFIX.match(line)
-                depth = marker.group(0).count(">") if marker else 0
+                depth, content = (0, line) if inside or number in hidden or number in quoted else quote_prefix(line)
                 # 引用の深さが変わる行で表を区切る（印を除くと深さが分からなくなるため）。入れ子の引用の段落と、その怠惰な
                 # 続きの行（「> > [例」「> | 続き](x.md) |」）を外側の表の行と数えない。同じ深さの表の行は、これまでどおり探す
                 if depth != quote_depth:
                     stripped.append((0, ""))
                 quote_depth = depth
-                stripped.append((number, line[marker.end():] if marker else ""))
+                stripped.append((number, content if depth else ""))
             rows |= {number for _, block in find_tables(stripped) for number, _ in block}
             # 確かめる行（行番号, 本文, 前の行と同じ段落の続きか）。先に集め、リンクのタイトルを同じ段落の続きの行から読めるようにする
             entries: List[Tuple[int, str, bool]] = []
@@ -1227,9 +1319,7 @@ class Checker:
                 # 引用の行は、印を除いた本文で段落の続きを判定する（「> [例」「> 続き](x.md)」を 1 つの段落として読む）。
                 # 印だけの行（空の引用の行）は段落を切り、引用が深くなる（入れ子に入る）と段落を切る。浅くなる行（「>」が減る・
                 # なくなる）は、段落の途中なら怠惰な続きの行で、同じ段落の続きとして読む（CommonMark。「> [例」「続き](x.md)」）
-                quote = QUOTE_PREFIX.match(line)
-                depth = quote.group(0).count(">") if quote else 0
-                body = line[quote.end():] if quote else line
+                depth, body = quote_prefix(line)
                 # 段落の切れ目（空行・フェンスなどで番号が続かない・新しいブロックの始まり）をまたいでリンクの文は続かない
                 starts = (number != previous + 1 or not body.strip() or BLOCK_START.match(body) is not None or not continued
                           or depth > previous_depth)
@@ -1252,7 +1342,7 @@ class Checker:
                 # 字下げしたコードブロックの中はリンクとして確かめない（段落の続きの行・箇条書きの中の段落は確かめる）。
                 # 引用の行は、引用の中の判定にも本文を渡す（外側の判定の段落の状態は、これまでどおり行の全体で進める）
                 outer_code = code.is_code(line)
-                if outer_code or (quote is not None and quoted_code.is_code(body)):
+                if outer_code or (depth > 0 and quoted_code.is_code(body)):
                     continue
                 # コメントで始まる行は、行の全体が HTML のブロックで、閉じた後ろの文字もリンクにならない（CommonMark）。
                 # 段落も切れる。引用の中では印を除いた本文で判定する（「> <!-- 注 -->」も HTML のブロック）。
@@ -1279,12 +1369,8 @@ class Checker:
             paragraph: List[Tuple[int, str, bool]] = []
             for entry in entries + [(0, "", False)]:
                 if not entry[2] and paragraph:
-                    # 同じ行で閉じるコメントは表示されないので除き（改行を含まないので行は保つ）、コードは空白に置き換える
-                    joined = PARAGRAPH_CODE_SPAN.sub(
-                        lambda span: span.group(0) if span.group("escape") is not None
-                        else "" if span.group("comment") is not None
-                        else "".join("\n" if char == "\n" else " " for char in span.group(0)),
-                        "\n".join(line for _, line, _ in paragraph))
+                    # コメントは表示されないので除き、コードは空白に置き換える（どちらも改行は残して行を保つ）
+                    joined = mask_code_spans("\n".join(line for _, line, _ in paragraph))
                     for (number, _, continues), line in zip(paragraph, joined.split("\n")):
                         masked.append((number, line, continues))
                     paragraph = []

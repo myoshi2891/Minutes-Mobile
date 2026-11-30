@@ -14,6 +14,7 @@ import fnmatch
 import os
 import plistlib
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -742,8 +743,22 @@ class UniqueKeys(dict):
 
 
 def load_plist(path: Path) -> dict:
+    # 通常のファイルでないもの（名前付きパイプ・デバイスなど）は読まない。名前付きパイプは普通に開くと書き手を待ち続け、
+    # 検査が止まる。待たない指定で開き、開いたものを fstat で確かめる（確かめてから開くまでの間の差し替えも拒む）。
+    # 名前で見つけたマニフェスト・Info.plist も、ビルド設定が指すファイルも同じく読めないものとする
     try:
-        with path.open("rb") as handle:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as error:
+        raise Unreadable(f"{path}: {error!r}") from error
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise Unreadable(f"{path}: 通常のファイルでない")
+        handle_source = os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    try:
+        with handle_source as handle:
             data = plistlib.load(handle, dict_type=UniqueKeys)
     # 壊れた XML は ExpatError、形の違う日付（<date>）は AttributeError になる（plistlib が照合の失敗を確かめない）
     # 重複した鍵は ValueError（UniqueKeys）

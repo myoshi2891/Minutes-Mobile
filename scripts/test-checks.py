@@ -144,7 +144,9 @@ def settings_case(
     raw: Optional[Dict[str, bytes]] = None,
     timeout: Optional[float] = None,
     without: Tuple[str, ...] = (),
+    fifos: Tuple[str, ...] = (),
 ) -> None:
+    """fifos は、その名前に名前付きパイプを置く（書き手のないパイプを開いて検査が止まらないことを確かめる）。"""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         text = project(OK_PROJECT) if project else OK_PROJECT
@@ -160,6 +162,9 @@ def settings_case(
         for name, data in (raw or {}).items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_bytes(data)
+        for name in fifos:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            os.mkfifo(root / name)
         command = [str(SCRIPTS / "check-project-settings.py"), "--project", str(root / "project.xcproj"), "--root", directory]
         expect(f"settings: {label}", command, want_code, want_text, timeout)
 
@@ -908,6 +913,9 @@ def test_settings() -> None:
     settings_case("壊れたマニフェストは合格にしない", 2, "読めない", raw={PRIVACY_MANIFEST: b"<plist"}, without=(PRIVACY_MANIFEST,))
     extension = dict(OK_PRIVACY_MANIFEST, NSPrivacyAccessedAPITypes=[])
     settings_case("拡張のマニフェストは、決めた申告の一部だけでよい", 0, "OK", plists={"Widgets/PrivacyInfo.xcprivacy": extension})
+    # 名前で見つけたマニフェストが名前付きパイプなら、開いて待ち続けずに「読めない」（終了コード 2）にする
+    settings_case("名前付きパイプのマニフェストで止まらない", 2, "通常のファイルでない",
+                  fifos=("Widgets/PrivacyInfo.xcprivacy",), timeout=30)
     settings_case("拡張のマニフェストのトラッキング", 1, "Widgets/PrivacyInfo.xcprivacy: NSPrivacyTracking",
                   plists={"Widgets/PrivacyInfo.xcprivacy": dict(extension, NSPrivacyTracking=True)})
     settings_case("拡張のマニフェストの決めていない申告", 1, "NSPrivacyAccessedAPICategoryActiveKeyboards",
@@ -6986,13 +6994,18 @@ OK_GITIGNORE = "\n".join([
 def tracked_case(label: str, want_code: int, want_text: str, ignore: Optional[str] = OK_GITIGNORE,
                  files: Optional[Dict[str, str]] = None, repository: bool = True,
                  after_add: Optional[Callable[[Path], None]] = None,
-                 extra_env: Optional[Callable[[Path], Dict[str, str]]] = None) -> None:
+                 extra_env: Optional[Callable[[Path], Dict[str, str]]] = None,
+                 subdirectory: Optional[str] = None) -> None:
     """一時ディレクトリに Git のリポジトリを作り、.gitignore を越えて（--force）ファイルをインデックスに入れてから検査する。
     after_add はインデックスに入れた後に作業ツリー・インデックスを変える。extra_env は検査の実行にだけ足す変数を返す。
-    準備と検査は、開発者の設定とリポジトリを指す変数を引き継がない 1 つの環境（isolated_git_env）で行う。"""
+    準備と検査は、開発者の設定とリポジトリを指す変数を引き継がない 1 つの環境（isolated_git_env）で行う。
+    検査するリポジトリは、TemporaryDirectory が管理する親の下に置く（after_add が隣に作るリポジトリ〈tracked_other_repository〉も
+    同じ親の下に入り、準備の失敗・正常な終了のどちらでも親ごと消える）。"""
     env = isolated_git_env()
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
+    with tempfile.TemporaryDirectory() as parent:
+        root = Path(parent) / "repository"
+        root.mkdir()
+        directory = str(root)
         contents = {"Sources/App.swift": "let a = 1\n"}
         contents.update(files or {})
         if ignore is not None:
@@ -7008,7 +7021,10 @@ def tracked_case(label: str, want_code: int, want_text: str, ignore: Optional[st
         run_env = dict(env)
         if extra_env is not None:
             run_env.update(extra_env(root))
-        expect(f"tracked: {label}", [str(SCRIPTS / "check-tracked-files.py"), "--root", directory], want_code, want_text,
+        if subdirectory is not None:
+            (root / subdirectory).mkdir(parents=True, exist_ok=True)
+        checked = str(root / subdirectory) if subdirectory is not None else directory
+        expect(f"tracked: {label}", [str(SCRIPTS / "check-tracked-files.py"), "--root", checked], want_code, want_text,
                env=run_env)
 
 
@@ -7018,8 +7034,9 @@ def tracked_git(root: Path, *arguments: str) -> None:
 
 
 def tracked_other_repository(root: Path) -> Dict[str, str]:
-    """検査するリポジトリと別の、違反を持つリポジトリを GIT_DIR・GIT_WORK_TREE で指す（検査はこれを読まずに --root を読む）。"""
-    other = root.parent / f"{root.name}-other"
+    """検査するリポジトリと別の、違反を持つリポジトリを GIT_DIR・GIT_WORK_TREE で指す（検査はこれを読まずに --root を読む）。
+    別のリポジトリは、tracked_case が TemporaryDirectory で管理する親の下（検査するリポジトリの隣）に作る。"""
+    other = root.parent / "other-repository"
     other.mkdir()
     (other / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
     (other / "leak.wav").write_text("RIFF", encoding="utf-8")
@@ -7137,6 +7154,14 @@ def test_tracked() -> None:
     tracked_case("無視されたディレクトリの中の .gitignore は読まない", 0, "OK",
                  after_add=lambda root: ((root / "build/sub").mkdir(parents=True),
                                          (root / "build/sub/.gitignore").write_text("!*.wav\n", encoding="utf-8")))
+    # 追跡していない .gitignore のシンボリックリンクは、git が規則として読まないので、リンク先の内容で判定しない
+    tracked_case("追跡していないシンボリックリンクの .gitignore は読まない", 0, "OK",
+                 after_add=lambda root: ((root.parent / "outside-rules").write_text("!*.wav\n", encoding="utf-8"),
+                                         (root / "Docs").mkdir(),
+                                         (root / "Docs/.gitignore").symlink_to(root.parent / "outside-rules")))
+    # --root はリポジトリの起点に限る（下位のディレクトリでは、その下だけを検査して合格にしうる）
+    tracked_case("--root がリポジトリの下位のディレクトリなら読めないとする", 2, "リポジトリの起点",
+                 files={"Tests/rec.wav": "RIFF"}, subdirectory="Sources")
     tracked_case("インデックスにない .gitignore は合格にしない", 1, "インデックスにない",
                  after_add=lambda root: tracked_git(root, "rm", "--cached", "--quiet", ".gitignore"))
     # シンボリックリンク（mode 120000）の .gitignore は、blob に必須の行があっても合格にしない（git は規則を読まない）
@@ -8368,6 +8393,16 @@ def run_docs_cases() -> None:
         # コメントとコードは文の順に読む。先に始まったコメントの中の逆引用符はコードを開かず、後ろのリンクは確かめる
         ("コメントの中の逆引用符の後のリンク", "前 <!-- ` --> [例](missing.md) 続き `", "missing.md"),
         ("行をまたぐコードの前のコメントの中の逆引用符", "前 <!-- ` -->\n[例](missing.md) 続き `", "missing.md"),
+        # コメントは行をまたいでよい（中の逆引用符はコードを開かない）
+        ("行をまたぐコメントの中の逆引用符の後のリンク", "前 <!-- `\n --> [例](missing.md) 続き `", "missing.md"),
+        # 成立したリンクのリンク先・タイトルの中の逆引用符は、コードの区切りにしない（後ろのリンクを隠さない）。
+        # リンクの文の中で「]」の前に始まったコードは、「]」を含んでコードになる（CommonMark）
+        ("タイトルの中の逆引用符の後のリンク", '[例](../README.md "題 `") [後](missing.md) 続き `', "missing.md"),
+        ("行をまたぐタイトルの中の逆引用符の後のリンク", '[例](../README.md\n"題 `") [後](missing.md) 続き `', "missing.md"),
+        ("リンクの文の中で始まるコード", "[例 `](missing.md) 後`", ""),
+        # 引用の印の後のタブは 1 桁だけを印とし、残りの桁を字下げに数える（「>」の後のタブと空白 2 個で字下げ 4 桁）
+        ("引用の印の後のタブで字下げしたコード", "> 前\n>\n>\t  [例](missing.md)", ""),
+        ("引用の印の後のタブの後の段落のリンク", "> 前\n>\n>\t[例](missing.md)", "missing.md"),
         # 先に始まったコードの中のコメントの形はコメントにしない（コードの中のリンクの形も確かめない）
         ("コードの中のコメントの形", "前 `<!-- [例](missing.md)` 後 -->", ""),
         ("行をまたぐコードの中のコメントの形", "前 `コード <!--\n[例](missing.md)` -->", ""),
