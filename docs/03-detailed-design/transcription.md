@@ -791,7 +791,7 @@ public enum JobSelector {
 - 上限時間による中止と、録音の開始などによる中止が重なった場合は、**回数に数えない方（`SYSTEM_EXPIRED`）を優先する**（利用者の操作で止めた実行を、失敗の回数に数えない）。
 - **止まっていない実行（停止の確かめ方と待機の上限。基本設計 §4.2）:** `TIMEOUT` と中止（`SYSTEM_EXPIRED`）で実行を打ち切ったときは、`engine.cancel()` が戻ったことを停止の確認とする（§3.1・§3.3。戻った時点で、認識の操作全体が終わり、解析は止まっていて、これから始まることもない）。手順は `engine.cancel()` の戻りを注入した `Scheduler` で上限（`stopConfirmTimeoutMs`。5 秒）まで待つ。
   - 上限までに戻れば、ジョブの完了の処理（`pending` への戻し・再試行の予定）を行い、次の試行を許す。
-  - 上限までに戻らなければ、**同じジョブの次の試行も別のジョブの試行も始めない**（`processing` に入れない。`JobSelector` の結果によらず、手順の側が止める）。会議の待っている理由を `engine_not_stopped` にして表示し、ログ `engine_stop_unconfirmed` を出す。`engine.cancel()` の戻りは上限の後も待ち続け（問い合わせを繰り返す間隔は持たない。戻りを 1 回待つだけである）、戻った時点でログ `engine_stop_confirmed`（打ち切りからの時間）を出し、開始条件を評価し直して再開する。
+  - 上限までに戻らなければ、**同じジョブの次の試行も別のジョブの試行も始めない**（`processing` に入れない。`JobSelector` の結果によらず、手順の側が止める）。会議の待っている理由を `engine_not_stopped` にして表示し、ログ `engine_stop_unconfirmed` を出す。`engine.cancel()` の戻りは上限の後も待ち続け（問い合わせを繰り返す間隔は持たない。戻りを 1 回待つだけである）、戻った時点でログ `engine_stop_confirmed`（打ち切りからの時間）を出し、**上限までに戻った場合と同じジョブの完了の処理**（打ち切った実行の `processing` のジョブを `pending` へ戻す・再試行の予定を決める。分類は打ち切ったときの `TIMEOUT`・`SYSTEM_EXPIRED` のまま。照合（§5.3）は打ち切った実行の世代で行う）を行い、待っている理由 `engine_not_stopped` を解除してから、開始条件を評価し直して再開する（完了の処理より先に再開しない。`processing` のまま残ったジョブを、次の試行が選ばない・別の実行と重ねないため）。
   - 照合（§5.3）と `processing` の件数は、停止の確認の代わりにしない。
   - プロセスが終了すれば実行は止まるので、次の起動では起動時の回収（§5.4）から再開する。
 - `merge_transcript` が `failed` になった場合は、会議を `transcribing` のままにして、問題 `merge_failed` を表示する（基本設計 §4.2。[ui.md](ui.md) §6）。以前の版があれば表示し続ける。
@@ -1172,7 +1172,7 @@ public enum TranscriptMerger {
 | `boundaries` | 境界ごとの記録（連番 0 を含む全連番に 1 件。連番・`transcribed`（文字起こしの結果が統合に入ったか）・`overlapApplied`・理由・除外した件数。§6.1 の規則 10）。検証の規則: `overlapApplied` が偽なら理由が必須、真なら理由は `null`、`transcribed` が偽なら除外は 0 件 | 同上 |
 | `failedChunks` | 文字起こしに失敗した Chunk（連番と範囲） | 失敗区間の表示と再試行（FR-TRV-02） |
 | `unavailableChunks` | 利用できなかった Chunk（連番、範囲、ファイルの状態。欠番は範囲と状態が `null`） | 空白の表示（FR-TRV-03） |
-| `gaps` | 空白区間の写し（位置・長さ・理由） | 空白の表示（FR-TRV-03） |
+| `gaps` | 空白区間の写し（位置・長さ・理由・閉じた時刻が届いた時刻による上限かの印 `endIsArrivalBound`。[storage.md](storage.md) §3.1 の `GapRecord` の同じ名前の欄を写す） | 空白の表示（FR-TRV-03）。印のある空白区間は、長さとその後の会議時刻を正確な時刻として示さない（[ui.md](ui.md) §4.4、[export.md](export.md) §8） |
 
 - 版のファイルは、統合の結果（`MergeResult`）に、ジョブの最終状態から分かる「失敗した Chunk」と、Chunk の一覧・`meeting.json` から分かる「利用できなかった Chunk」「空白区間」を足して作る（`TranscriptVersionDocument` の初期化）。
 - 読むときは `validated(version:)` で検証する（形式の版、番号の一致、セグメントの範囲と本文、ID の重複、採用したセグメントが時刻順であること）。
@@ -1626,7 +1626,7 @@ actor ContinuedProcessingExecution: BackgroundExecution {
 | 21 | 版のファイルの破損（結合） | 1 バイト書き換える・切り詰める。読み込み時に検出され、その版が使われず、ファイルと記録が変わらないこと。DB を作り直した後も検出されること。記録のない版が `invalid` になること | TST-SEC-11 |
 | 22 | バックグラウンド（結合） | 投入の成功・拒否・打ち切りを差し替えて、ジョブの状態が正しく戻ること。進捗がジョブごとに報告されること。タスクが届く前に `end(_:success:)` を呼ぶと、後から届いたタスクがその結果ですぐに完了し、次の `begin` の後に届いたタスクには前の結果が当たらないこと。投入 A を終えて投入 B を始めた後に A のタスクが届くと、A の結果で完了し、B のタスクとして持たれず、B の `end` が B のタスクだけを完了させること（A のタスクを二重に完了させない） | NFR-PWR-03 |
 | 23 | エンジンの中止の契約 | `AnalyzerSpeechEngine` の準備の 2 つの `await`（ロケールの問い合わせ・入力の変換）と解析の作成・開始を、試験用の初期化子で差し替えられる関数にする（本番は §3.3 の SDK の呼び出し）。それぞれの `await` で止め、そこで `cancel()` を呼ぶ。`cancel()` が操作の終了の後に戻り、解析が作られず・始まらず（作成と開始の回数が 0）、その後に何も始まらないこと。解析の実行中の `cancel()` では、`cancelAndFinishNow()` の後に戻ること。実行中でなければ直ちに戻ること。前の操作の終了前の `transcribe` が始まらないこと | NFR-PWR-02、TST-STT-06 |
-| 24 | 止まっていない実行（結合） | 差し替えのエンジンの `cancel()` を戻さず、上限（`stopConfirmTimeoutMs`）を時計の注入で過ぎさせる。次の試行も別のジョブも `processing` に入らず、理由が `engine_not_stopped` で、ログ `engine_stop_unconfirmed` が出ること。`cancel()` を戻すと `engine_stop_confirmed` が出て、再開すること | NFR-PWR-02 |
+| 24 | 止まっていない実行（結合） | 差し替えのエンジンの `cancel()` を戻さず、上限（`stopConfirmTimeoutMs`）を時計の注入で過ぎさせる。次の試行も別のジョブも `processing` に入らず、理由が `engine_not_stopped` で、ログ `engine_stop_unconfirmed` が出ること。`cancel()` を戻すと `engine_stop_confirmed` が出て、打ち切ったジョブが `pending` に戻り（上限までに戻った場合と同じ完了の処理）、その後に再開すること。完了の処理の前に次の試行が始まらないこと | NFR-PWR-02 |
 | 25 | 古い打ち切り（結合） | 投入 A の打ち切りを、A の `end` の後（次の投入 B の `begin` の後）に A の値で流す。B のジョブが中止されず、`SYSTEM_EXPIRED` で失敗せず、B の `end` が呼ばれないこと。B の値で流した打ち切りは、B のジョブを中止すること。`refused` の後に流れた打ち切りが何も変えないこと。A の打ち切りで A のジョブの完了の処理を待つ間に B を `begin` すると、その後の A の値の `end` が B のタスクを完了させず、B が続くこと | TST-DEV-11、TST-GEN-05 |
 | 26 | 境界の記録の網羅（単体） | 連番 0・欠番・ファイルのない Chunk・ジョブが `failed` の Chunk・使えない Chunk を含む一覧で、統合の境界の記録が連番ごとに 1 件ずつでき、理由（`first_chunk`・`missing`・`file_missing` など）を持つこと。結果ファイルのない Chunk の前後で重複の比較が行われないこと | FR-STT-03、TST-STT-08 |
 
@@ -1728,7 +1728,7 @@ actor ContinuedProcessingExecution: BackgroundExecution {
 | ジョブの表の列、一意制約、次に実行するジョブの選び方 | 列と一意制約は storage.md §3.3。実行開始と完了は実行世代で照合する。次のジョブは、連番の小さい `pending` から、全 Chunk が終わったら統合 | §5.3 |
 | 統合の規則の擬似コードと設計値の最終値 | `TranscriptMerger`（10 の規則）。設計値は基本設計の初期値のまま確定（重なり 0.5・類似 0.8・包含の比 0.3〜0.95・範囲 3.5 秒） | §2・§6.1 |
 | 継続処理タスクの識別子と、進捗の報告の頻度 | 識別子は `{Bundle Identifier}.transcription.*`。進捗は、投入の直後とジョブが 1 件終わるたび | §9 |
-| 打ち切ったエンジンの実行の停止の確かめ方と、停止の待機の時間の上限（§4.2 の「止まっていない実行」） | `engine.cancel()` が戻ったこと（認識の操作全体の `Task` の終了まで待つ）を停止の確認とする。待機の上限は 5 秒（`stopConfirmTimeoutMs`）。過ぎたら次の試行を始めず `engine_not_stopped` を表示し、戻りを待ち続けて、戻った時点で再開する | §3.3・§5.2 |
+| 打ち切ったエンジンの実行の停止の確かめ方と、停止の待機の時間の上限（§4.2 の「止まっていない実行」） | `engine.cancel()` が戻ったこと（認識の操作全体の `Task` の終了まで待つ）を停止の確認とする。待機の上限は 5 秒（`stopConfirmTimeoutMs`）。過ぎたら次の試行を始めず `engine_not_stopped` を表示し、戻りを待ち続けて、戻った時点で上限までに戻った場合と同じジョブの完了の処理（`pending` への戻し・再試行の予定）を行ってから再開する | §3.3・§5.2 |
 | 録音の開始の時点で停止を確かめられない実行の扱い（§8。録音の開始は待たず・拒否しない）。次の 2 段で決める | 防止は `cancel()` の 3 段（中止・`cancelAndFinishNow()`・操作の終了の待機）で、止まるまでの時間は実装の最初に実測する。例外の扱い①〜⑥は §8.3 のとおりで、確認は `cancel()` の戻りを待つ（間隔を持つ問い合わせはしない）。記録はログ `engine_stop_unconfirmed`・`engine_stop_confirmed` と理由 `engine_not_stopped` の表示。例外の採用はオーナーの確認待ち | §8.3 |
 
 ---

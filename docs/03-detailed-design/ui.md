@@ -190,7 +190,7 @@
 | セグメント | 時刻（`12:34`）と本文。タップで、その位置から原音を再生する |
 | 聞き取りに自信がない部分（信頼度がしきい値未満） | 本文に下線の点線と、行頭の印（「?」のアイコン）。色だけで区別しない（FR-STT-08、NFR-UX-02）。VoiceOver では「聞き取りに自信がない部分」と読む |
 | 文字起こしできなかった区間（`failedChunks`） | 「この区間（12:00〜12:30）は文字起こしできませんでした」と「再試行」（FR-TRV-02） |
-| 空白区間（`gaps`） | 「録音が中断していました（約 2 分）」と理由（「着信などの割り込み」「マイクの切り替え」「処理が追いつかなかった」）。長さが分からない場合は「長さは不明」（FR-TRV-03） |
+| 空白区間（`gaps`） | 「録音が中断していました（約 2 分）」と理由（「着信などの割り込み」「マイクの切り替え」「処理が追いつかなかった」）。長さが分からない場合は「長さは不明」（FR-TRV-03）。印 `endIsArrivalBound` のある空白区間（[recording.md](recording.md) §4.1 の「取り込みの時刻」の④）は、長さに「（最大）」を添え、「この後の時刻は、実際より遅れて表示されることがあります」を添える（長さとその後の会議時刻を正確な時刻として示さない） |
 | 利用できなかった区間（`unavailableChunks`） | 「この区間の録音は使えません（保存時と内容が一致しません）」など、ファイルの状態ごとの文 |
 
 - **文字起こしの操作の区別**（基本設計 §4.4 の SC-05 の操作）: 「文字起こしを始める」は、一度も文字起こししていない `finalized` の会議から最初の実行を始める。「文字起こしを再開する」は、作り直しの保留（`rebuild_hold`）のある `transcribing` の会議**だけ**に出し、押すと保留を外し、同じ実行番号の不足したジョブを作ってから（基本設計 [transcription.md](../02-basic-design/transcription.md) §4.3）、開始条件（[transcription.md](transcription.md) §8.1）を評価して続きを実行する。新しい実行番号を作らず、押した時点では版を作らない（同じ実行を続け、全 Chunk の処理が終わって統合が成功した時点で、[transcription.md](transcription.md) §6.3 の規則で新しい版ができる）。「再文字起こし」は、既存の版から新しい実行を作り、新しい版を作る。保留のない会議には「文字起こしを再開する」を出さない
@@ -674,6 +674,8 @@ public enum MeetingTitle {
 public enum LockScreenStatus: String, Sendable, CaseIterable, Codable, LogSymbolSource {
     case recording
     case interrupted
+    /// 入力の切り替え・作り直し（rebuilding）。開いた空白区間の間は経過時間が進まないので、止まった時間で出す
+    case switchingInput = "switching_input"
 }
 
 /// ロック画面に出す値。**状態と経過時間だけ**で、文字列の欄がない（会議タイトル・本文を渡せない。SEC-PLT-07）
@@ -690,7 +692,9 @@ public struct LockScreenContent: Equatable, Sendable {
     /// 録音セッションの状態から決める。録音していない状態（idle・preparing・stopping）では nil
     public init?(snapshot: RecordingSnapshot) {
         switch snapshot.state {
-        case .capturing, .rebuilding: status = .recording
+        case .capturing: status = .recording
+        // 再構築の間は空白区間が開いていて経過時間が進まない（BD-UI-02）。録音中と同じ表示にしない
+        case .rebuilding: status = .switchingInput
         case .interrupted: status = .interrupted
         case .idle, .preparing, .stopping: return nil
         }
@@ -848,15 +852,15 @@ nonisolated final class UpdateChain: Sendable {
 
 | 項目 | 設計 |
 | --- | --- |
-| 状態の型（申し送り） | `LockScreenContent`: 状態（`recording`・`interrupted`）と経過時間（秒）だけ。**文字列の欄がない**ので、会議タイトル・本文を渡せない（SEC-PLT-07） |
+| 状態の型（申し送り） | `LockScreenContent`: 状態（`recording`・`interrupted`・`switchingInput`）と経過時間（秒）だけ。録音の状態 `capturing` は `recording`、`interrupted` は `interrupted`、`rebuilding` は `switchingInput` に写す（`rebuilding` を `recording` に写さない。再構築の間は空白区間が開いていて経過時間が進まないので、録音中と同じ進む時間表示にすると、入力を切り替えている間も録音が進んでいるように見える）。**文字列の欄がない**ので、会議タイトル・本文を渡せない（SEC-PLT-07） |
 | Live Activity の値 | `RecordingActivityAttributes.ContentState`: 状態、止まった経過時間、OS の時間表示の起点の時刻（録音中だけ）。固定の属性は持たない |
 | 始める・終える | 録音の状態が `capturing` になったら `start`、`idle`・`stopping` になったら `end`。Push は使わない（`pushType` は `nil`） |
 | 更新の順序 | `update` は、出した順に OS へ渡す。**更新を直列にする:** `UpdateChain` が、前の `update` の完了（`Activity.update` の `await` が戻る）を待ってから次の更新を始める。番号を振って古い更新を捨てる方式は使わない（送る前の古い更新は捨てられても、送っている途中の古い更新が後から出した更新の後に OS に届くことは防げないため）。この順序は `start`・`end` の世代番号（`PresenterGeneration`）とは別に持ち、更新で世代番号を進めない。**各更新は、出した時点の世代（`current()`）に結び付ける:** 待ち行列で実行される時点（Activity を選ぶ前と、各 Activity を更新する前）にその世代がまだ最新かを確かめ、`end` か新しい `start` が来ていれば何もせずに捨てる（古い録音の状態が、新しい録音の Activity に当たらない） |
 | 古い `start` の扱い | `start` と `end` は呼ぶたびに世代番号（`PresenterGeneration`）を進める。`start` は、前の表示を終わらせる `await` の後と `Activity.request` の後に、自分の番号がまだ最新かを確かめる。`await` の間に `end`（録音の停止）か新しい `start` が来ていれば、表示を作らない（作った後なら自分で終わらせる）。停止の後に古い `start` が表示を残さない |
-| 更新の頻度（申し送り） | 契機は録音パイプラインが届けるスナップショット（`RecordingSnapshot`。§5.2）である。**状態が変わったとき**（録音中 ↔ 中断中）は直ちに更新する。録音中は、**累積サンプル数が前回の更新から 30 秒分（480,000 サンプル。初期値）進むたび**に更新し、時間表示の起点をスナップショットの値に合わせ直す。**Chunk の確定・保存の成否によらない**（保存が遅れている・失敗している段階 3 でも、録音が続いていれば更新する）。取り出しが起きない状態（中断中など）では、アプリが動ける間、注入した `Scheduler` で 30 秒ごとに同じ内容を更新し、古くなる時刻だけを延ばす（タイマーの値から経過時間を作らない。INV-08）。更新は保存の actor の I/O を待たない |
+| 更新の頻度（申し送り） | 契機は録音パイプラインが届けるスナップショット（`RecordingSnapshot`。§5.2）である。**状態が変わったとき**（録音中・中断中・入力を切り替え中の間）は直ちに更新する。録音中は、**累積サンプル数が前回の更新から 30 秒分（480,000 サンプル。初期値）進むたび**に更新し、時間表示の起点をスナップショットの値に合わせ直す。**Chunk の確定・保存の成否によらない**（保存が遅れている・失敗している段階 3 でも、録音が続いていれば更新する）。取り出しが起きない状態（中断中・入力を切り替え中など）では、アプリが動ける間、注入した `Scheduler` で 30 秒ごとに同じ内容を更新し、古くなる時刻だけを延ばす（タイマーの値から経過時間を作らない。INV-08）。更新は保存の actor の I/O を待たない |
 | 古くなる時刻 | 開始と更新のたびに、`staleDate` を最後の更新の 90 秒後にする（`staleAfterSeconds`。初期値で、TST-DEV-12 で見直す）。中断中の静止した表示にも付ける。アプリが更新できない場合（サスペンド・終了・クラッシュ）にだけ古くなる |
-| 古くなった表示 | ウィジェットの `isStale` が真のとき、中断中以外の状態（録音中）なら、経過時間を出さず、「状態を更新できていません。アプリを開いて確認してください」の固定の文だけを出す。中断中なら、「中断中」の状態と中断した時点で止めた経過時間を残したまま、同じ文を加える（基本設計 §8、BD-UI-04） |
-| 経過時間の見せ方 | 録音中は、OS の時間表示（起点の時刻からの経過を、OS が自分で進める）を使う。中断したら、直ちに「中断中」と止まった時間の表示に更新する |
+| 古くなった表示 | ウィジェットの `isStale` が真のとき、中断中以外の状態（録音中・入力を切り替え中）なら、経過時間を出さず、「状態を更新できていません。アプリを開いて確認してください」の固定の文だけを出す。中断中なら、「中断中」の状態と中断した時点で止めた経過時間を残したまま、同じ文を加える（基本設計 §8、BD-UI-04） |
+| 経過時間の見せ方 | 録音中は、OS の時間表示（起点の時刻からの経過を、OS が自分で進める）を使う。中断したら、直ちに「中断中」と止まった時間の表示に更新する。入力の切り替え・作り直し（`switchingInput`）も同じく、直ちに「入力を切り替え中」と止まった時間の表示に更新する（起点の時刻は `recording` のときだけ持つので、OS の時間表示は進まない）。作り直しが済んで `capturing` に戻ったら、録音中の表示に戻す |
 | 起点の時刻 | 「現在の壁時計の時刻 − 経過時間」。表示のためだけに使う（録音の位置には使わない。INV-08）。合わせ直すのは、内容（状態と経過時間）の変わった新しいスナップショットの更新だけで、内容が前と同じ更新（30 秒ごとの更新）では表示中の起点を残す。壁時計が変わっても、次の新しいスナップショットで合わせ直される |
 | 使えない場合 | `start` が `false` を返す（Live Activity が無効・Personal Team で動かないなど）。アプリ内の表示と OS の録音インジケータで代え、設定画面にその旨を出す（§4.6。NFR-UX-03 ②） |
 | 残った表示の片付け | `start` の前と、起動時の復旧の後に `end()` を呼ぶ（前のプロセスが残した表示を消す）。`Activity` は `Sendable` ではないので保持せず、そのつど OS から一覧を取り直す |
@@ -867,7 +871,7 @@ nonisolated final class UpdateChain: Sendable {
 | 項目 | 設計 |
 | --- | --- |
 | ターゲット | `MinutesMobileWidgets`（ウィジェット拡張）。`RecordingActivityAttributes` を、アプリと共有する 1 ファイルに置く |
-| ロック画面 | アイコン、状態（「録音中」「中断中」）、経過時間。中断中は、色とアイコンを変え、「アプリを開くと再開を試みます」を添える。古くなった表示は上の「古くなった表示」の行に従う |
+| ロック画面 | アイコン、状態（「録音中」「中断中」「入力を切り替え中」。SC-04 の 2 と同じ文言）、経過時間。中断中は、色とアイコンを変え、「アプリを開くと再開を試みます」を添える。入力を切り替え中は、録音中と違う色とアイコンにし、止まった経過時間を出す（「録音中」と出さない）。古くなった表示は上の「古くなった表示」の行に従う |
 | ダイナミックアイランド | 小さい表示は、アイコンと経過時間。広げた表示は、ロック画面と同じ内容 |
 | 設定 | アプリの Info.plist に `NSSupportsLiveActivities`（真）。拡張の Bundle Identifier は、アプリの Bundle Identifier に `.widgets` を付けたもの（CON-09 の確定の後に決まる） |
 | 実装の順序 | 画面の実装の最後。Live Activity がなくても、ほかの機能が完結する（`RecordingStatusPresenting` の差し替えで動く） |
@@ -940,7 +944,7 @@ nonisolated final class UpdateChain: Sendable {
 | --- | --- | --- | --- |
 | 1 | 問題の網羅 | 29 種のすべてが、重大度と 3 つの鍵を持つ。String Catalog に 87 の鍵がすべてあり、空でない。`microphone_close_unconfirmed` が最上位になる | NFR-UX-04 |
 | 2 | 経過時間 | スナップショットの値から式どおりになる。中断中に変わらない。書式（`0:05`・`1:02:03`） | FR-REC-06 |
-| 3 | ロック画面の値 | 状態の写像。録音していない状態では `nil`。値の型に文字列がない | SEC-PLT-07 |
+| 3 | ロック画面の値 | 状態の写像（`capturing` → `recording`、`interrupted` → `interrupted`、`rebuilding` → `switchingInput`。`rebuilding` が `recording` にならない）。録音していない状態では `nil`。値の型に文字列がない | SEC-PLT-07、NFR-UX-03 |
 | 4 | タイトルの検証 | 改行・制御文字の除去、100 文字、空白だけ | TST-SEC-06 |
 | 5 | 一覧の状態 | 会議の状態からの写像 | FR-MTG-01 |
 | 6 | キーボードの判定 | `.keyboard` を拒否し、ほかを許可する | TST-SEC-10 |
@@ -1073,7 +1077,7 @@ UI テストは、差し替えた構成でアプリを起動する（[architectu
 | 文言（§4・§6）が利用者に伝わる | 初版 | オーナーの確認。実機試験で読みにくい文を直す |
 | アプリターゲット（既定の分離が MainActor）での Store と View のビルド | 一時の Package（同じ設定）でだけ確かめた | 画面の実装 |
 | ウィジェット拡張の見た目のコード | 書いていない（ビルドしていない） | 画面の実装の最後 |
-| 2026-11-27〜29 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`・`topProblems`、§6 の `severity(of:)` の `exportAudioMissing`、§8 の `LiveActivityPresenter` の `staleDate` と起点の維持・古い `start` を捨てる世代番号）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
+| 2026-11-27〜30 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`・`topProblems`、§6 の `severity(of:)` の `exportAudioMissing`、§8 の `LiveActivityPresenter` の `staleDate` と起点の維持・古い `start` を捨てる世代番号、2026-11-30 に足した `LockScreenStatus.switchingInput` と `rebuilding` の写像）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
 
 ---
 

@@ -84,6 +84,8 @@ public struct RecordingTuning: Equatable, Sendable {
     public var stopSealTimeoutMs: Int64 = 5000
     /// 入力の閉鎖の手続き（閉鎖済みにする → 停止の指示 → 閉じたことの確認）の上限（ms）
     public var inputCloseTimeoutMs: Int64 = 2000
+    /// 停止・開始の失敗の並びで、セッションの無効化（deactivateSession）の完了を待つ上限（ms）
+    public var sessionDeactivateTimeoutMs: Int64 = 3000
     /// 画面へ値を送る最小の間隔（16 kHz のサンプル数。1,600 = 100 ms）
     public var snapshotIntervalSamples: Int64 = 1600
 
@@ -566,7 +568,7 @@ public final class CaptureRingBuffer: CaptureSink, @unchecked Sendable {
 
 - 読み手は、あふれの組の位置より先を読まない。位置に着いたら、音声より先に `.overrun` を返す。未処理の音声が残る間に複数回あふれても、各空白区間は音声の間の正しい位置に入る（確かめた例は §11.3）。
 - 入力を止めた後、記録列へ出していない末尾のあふれは `takeTrailingOverrun()` で読む。
-- **取り込みの時刻:** tap は、届いたバッファの `AVAudioTime` のホスト時刻を `beginWrite(frames:hostTime:hostTimeIsArrival:)` に渡す（無効なときは下の太字）。書き手は、最初に受け付けたフレームのホスト時刻と印だけを `Atomic` に 1 回記録する（ロック・メモリ確保を使わない。リングバッファは入力の開始（§5.3 の `beginCapture`・`restart` の②）ごとに作るので、開始ごとに 1 回になる）。読み手は、最初のフレームを取り出す `read` の結果 `.frames(n, captureHostTime:)` で、この時刻をそのフレームとともに受け取る（以後の取り出しでは `nil`）。ホスト時刻を単調時計の値に直すのは読み手の側（録音パイプライン）で、コールバックの中では直さない。**直し方は実装で決める**（ホスト時刻はスリープ中に進まない時計なので、取り込みの直後に両方の時計を読んで差を足すなど。§14）。**ホスト時刻が無効なとき**（`isHostTimeValid` が偽）は、tap がコールバックの入口で `mach_absolute_time()` を読み（AVAudioTime のホスト時刻と同じ時計。読むだけで、直さない）、その値を `hostTimeIsArrival: true` とともに渡す。これはバッファが届いた時刻で、取り込みの時刻の上限にすぎない（取り込みより遅い）。取り出した時刻では代えない（取り出しは合図の周期だけ遅れ、停止の境目を越えうる）。読み手は `.frames(n, captureHostTime:)` の `isArrival` でこの場合を見分け、計測値に記録する。§5.3 の `restart` では次のように扱う: ①空白区間を閉じる時刻（④）には、届いた時刻を単調時計に直した値を使う（その分だけ空白区間が長くなる）。②**途中の停止の境目には時刻を使わない。** 届いた時刻は取り込みの時刻より遅いので、停止時刻と比べると、停止の前に取り込み、停止の後に届いた・取り出したバッファを停止の後のものとして捨てる。そこで、そのリングバッファ（`isArrival` が true）のサンプルは、入力を止める前に `beginWrite` が受け付けたものをすべて残す（停止の要求から入力を止めるまでに取り込んだ音声も入りうるが、見分けられないので Recording-First で残す側に倒す。計測値に記録する）。入力を止めた後は tap が呼ばれないので、リングバッファに残る分が境目になる。③そのとき空白区間は、残したサンプルの最初の届いた時刻と停止時刻の早い方で閉じる。空白区間を閉じる時刻（`restart` の④）はこの値を使い、取り出した時刻を使わない。
+- **取り込みの時刻:** tap は、届いたバッファの `AVAudioTime` のホスト時刻を `beginWrite(frames:hostTime:hostTimeIsArrival:)` に渡す（無効なときは下の太字）。書き手は、最初に受け付けたフレームのホスト時刻と印だけを `Atomic` に 1 回記録する（ロック・メモリ確保を使わない。リングバッファは入力の開始（§5.3 の `beginCapture`・`restart` の②）ごとに作るので、開始ごとに 1 回になる）。読み手は、最初のフレームを取り出す `read` の結果 `.frames(n, captureHostTime:)` で、この時刻をそのフレームとともに受け取る（以後の取り出しでは `nil`）。ホスト時刻を単調時計の値に直すのは読み手の側（録音パイプライン）で、コールバックの中では直さない。**直し方は実装で決める**（ホスト時刻はスリープ中に進まない時計なので、取り込みの直後に両方の時計を読んで差を足すなど。§14）。**ホスト時刻が無効なとき**（`isHostTimeValid` が偽）は、tap がコールバックの入口で `mach_absolute_time()` を読み（AVAudioTime のホスト時刻と同じ時計。読むだけで、直さない）、その値を `hostTimeIsArrival: true` とともに渡す。これはバッファが届いた時刻で、取り込みの時刻の上限にすぎない（取り込みより遅い）。取り出した時刻では代えない（取り出しは合図の周期だけ遅れ、停止の境目を越えうる）。読み手は `.frames(n, captureHostTime:)` の `isArrival` でこの場合を見分け、計測値に記録する。§5.3 の `restart` では次のように扱う: ①空白区間を閉じる時刻（④）には、届いた時刻を単調時計に直した値を使う（その分だけ空白区間が長くなる）。②**途中の停止の境目には時刻を使わない。** 届いた時刻は取り込みの時刻より遅いので、停止時刻と比べると、停止の前に取り込み、停止の後に届いた・取り出したバッファを停止の後のものとして捨てる。そこで、そのリングバッファ（`isArrival` が true）のサンプルは、入力を止める前に `beginWrite` が受け付けたものをすべて残す（停止の要求から入力を止めるまでに取り込んだ音声も入りうるが、見分けられないので Recording-First で残す側に倒す。計測値に記録する）。入力を止めた後は tap が呼ばれないので、リングバッファに残る分が境目になる。③そのとき空白区間は、残したサンプルの最初の届いた時刻と停止時刻の早い方で閉じる。空白区間を閉じる時刻（`restart` の④）はこの値を使い、取り出した時刻を使わない。④**重なりの扱い:** ①・③で届いた時刻（停止時刻で閉じた場合を除く）を使って閉じた空白区間は、閉じた時刻が取り込みの時刻の上限にすぎないので、空白区間の終わりと、`restart` の⑤で渡すサンプルの始まりが、時間軸の上で重なりうる（重なりの長さは、最初のバッファの取り込みから届くまでの遅れの分で、分からない）。この重なりを解消する規則（空白区間を縮める・サンプルを捨てる）は本書では決めない（サンプルは Recording-First で残し、閉じる時刻は上のとおり）。そのかわり、録音パイプラインはメモリ上の空白区間の一覧でその空白区間に印 `endIsArrivalBound` を true で付け、閉じた空白区間の保存（§5.3 の `restart` の④・`closeGapUnresumed` と同じ保存。[storage.md](storage.md) §5 の「空白区間を開く・閉じる」）で長さとともに渡して残し（[storage.md](storage.md) §3.1 の `GapRecord`。DB の `recording_gaps.end_is_arrival_bound`）、長さと閉じた時刻が上限で、実際より長い・遅いことがあることを記録する。表示と書き出しは、この空白区間の長さと、その後の会議時刻（`AudioTimeline` で空白区間の長さを足して求める時刻。[architecture.md](architecture.md) §4）を、正確な時刻として示さない（[ui.md](ui.md) §4.4、[export.md](export.md) §4.2・§8）。
 - `@unchecked Sendable` を付けるのは、書き手と読み手の分担を型で表せないためである。**書き手の 3 つの関数に、ロック・メモリ確保・ログ・actor の呼び出しを足さない**（§10 の NS-R-02）。
 
 ### 4.2 入力の tap
@@ -1087,8 +1089,9 @@ public struct RecordingTransition: Equatable, Sendable {
 
 | 副作用 | 実行すること | 失敗したとき |
 | --- | --- | --- |
-| `beginCapture(世代)` | 3 秒の時間切れ（`firstBufferTimeoutMs`）を仕掛ける → セッションを設定して有効化する → 入力を作り直して形式を読む → リングバッファと変換器を作る → 入力を開始する → 取り出しを始める。最初のサンプルを取り出したら `firstBufferArrived(世代)` を届ける。**セッションの設定と有効化、入力を開く呼び出し（作り直し・開始）の戻りは、時間切れか世代の前進（停止の要求）までしか待たない。** どちらかが先に来たら、戻るのを待たずに `beginCapture` を終え、副作用の流れを空ける（後ろの `stopInput` が §5.4 の②〜④を行えるようにする）。戻っていない入力の呼び出しは入力の制御の直列キューで続き、戻った直後に §5.4 の②の予約で止められる。戻っていない有効化は、セッションの設定・有効化・無効化を出した順に 1 つずつ行う直列キューで続き、後ろに並ぶ停止の並びの `deactivateSession` が、遅れて戻った有効化の後に無効化する（次の録音の有効化はさらに後ろに並ぶので、遅れた有効化・無効化が新しい録音のセッションを変えない）。`stopCompleted` まで次の開始を受け付けない | `startFailed(世代, 分類)` を届ける（時間切れは「最初のバッファの時間切れ」。世代が進んだ後は届けない） |
+| `beginCapture(世代)` | 3 秒の時間切れ（`firstBufferTimeoutMs`）を仕掛ける → セッションを設定して有効化する → 入力を作り直して形式を読む → リングバッファと変換器を作る → 入力を開始する → 取り出しを始める。最初のサンプルを取り出したら `firstBufferArrived(世代)` を届ける。**セッションの設定と有効化、入力を開く呼び出し（作り直し・開始）の戻りは、時間切れか世代の前進（停止の要求）までしか待たない。** どちらかが先に来たら、戻るのを待たずに `beginCapture` を終え、副作用の流れを空ける（後ろの `stopInput` が §5.4 の②〜④を行えるようにする）。戻っていない入力の呼び出しは入力の制御の直列キューで続き、戻った直後に §5.4 の②の予約で止められる。戻っていない有効化は、セッションの設定・有効化・無効化を出した順に 1 つずつ行う直列キュー（以下「セッションのキュー」）で続く。後ろに並ぶ停止の並びの `deactivateSession` は、無効化をセッションのキューに並べ、その完了を**上限（`sessionDeactivateTimeoutMs`）までしか待たない**（下の `deactivateSession` の行）。`configureAndActivate()` が戻らなければ無効化も始まらないので、上限を過ぎたら待つのをやめて停止の並びを進め、`stopCompleted` に届く（有効化が戻らないことで停止が終わらない、ということをなくす）。並べた無効化は取り消さず、セッションのキューに残す: 遅れて戻った有効化の直後に、その無効化が実行される（遅れた有効化の後始末。停止の並びとは別に進み、停止の並びはその完了を待たない）。次の録音の有効化はさらに後ろに並ぶので、遅れた有効化・無効化が新しい録音のセッションを変えない（次の録音の `beginCapture` は、前の有効化が戻らない間は自分の有効化も戻らず、`firstBufferTimeoutMs` の時間切れで `startFailed` になり、音声のない会議は `discardMeetingIfEmpty` で消える。§5.4 の後始末の待ちのように開始の前に拒否するのではなく、開始を受け付けてから失敗する点が違う）。`stopCompleted` まで次の開始を受け付けない | `startFailed(世代, 分類)` を届ける（時間切れは「最初のバッファの時間切れ」。世代が進んだ後は届けない） |
 | `stopInput` | 入力を止めて tap を外す。取り出しの合図を止める | 失敗しない |
+| `deactivateSession` | セッションのキュー（`beginCapture` の行）に無効化を並べ、その完了を注入した `Scheduler` で上限（`sessionDeactivateTimeoutMs`。3 秒）まで待つ。上限までに戻れば次の副作用へ進む。**上限を過ぎたら、無効化の完了を待たずに次の副作用へ進む**（`stopCompleted` まで届かせる。戻らない `configureAndActivate()` の後ろで無効化が始まらない場合を含む）。並べた無効化はキューに残し、前の呼び出しが戻った後に実行される（遅れて戻った有効化の後始末。停止の並びとは別に進み、その完了で `stopCompleted` を遅らせない。完了したら、ログに上限からの遅れを記録する） | 上限を過ぎたら、問題 `microphone_close_unconfirmed` を表示してログに記録する（セッションが有効のまま残りうるため。§5.4 の入力の閉鎖と同じ問題）。並べた無効化が後で完了したら、この問題を解消する（表示を消す）。無効化の呼び出しの失敗はログに記録して続ける |
 | `drainAndFlush` | リングバッファが空になるまで取り出す（§4.3）。末尾のあふれを空白区間にする。変換器を吐き出す | 失敗しない（保存の失敗は [storage.md](storage.md) §7 の段階 3） |
 | `sealPartialChunk` | 組み立て中の音声を短い Chunk として確定する。0 サンプルなら何もしない | 保存の失敗は段階 3（メモリに保持して続ける） |
 | `openGap(理由, 時刻)` | メモリ上の空白区間の一覧に足す（位置 = 累積サンプル数、開始 = 時刻）。続けて DB と `meeting.json` に保存する | 保存の失敗は記録して続ける。メモリ上の一覧を正とし、次の Chunk の確定のたびに保存を再試行する |
@@ -1119,6 +1122,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | 停止の経路で空白区間を閉じる処理の待機 | 5 秒 | `stopGapCloseTimeoutMs` |
 | 割り込みの終了の②の後・④の前に届いた停止での末尾の Chunk の確定の待機 | 5 秒 | `stopSealTimeoutMs` |
 | 入力の閉鎖の手続き（下） | 2 秒 | `inputCloseTimeoutMs` |
+| 停止・開始の失敗の並びのセッションの無効化（`deactivateSession`。§5.3。戻らない有効化の後ろに並んだ場合を含む） | 3 秒 | `sessionDeactivateTimeoutMs` |
 
 - 値は初期値で、TST-DEV-01・02 の結果で見直す（§14）。排出の量はリングバッファの容量（5 秒分）で上限があり、上限を待つ間も取り出しと変換は止めない。
 
@@ -1170,6 +1174,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | 長さ（`overrun`） | 落としたフレーム数 × 1000 ÷ ネイティブの sample rate（ms。切り捨て）。時計を使わない |
 | 長さ（再開しないまま停止した） | 停止を受け付けた時点の単調時計 − 事象を受け取った時点の単調時計。「再開したか」は「いいえ」 |
 | 長さ（開いたままプロセスが終了した） | 不明（`nil`）。起動時の復旧が閉じる（[storage.md](storage.md) §9） |
+| 閉じた時刻が届いた時刻による上限の場合 | 長さは上の式のまま（実際より長いことがある）。印 `endIsArrivalBound` を true にする（§4.1 の「取り込みの時刻」の④）。ほかの場合は `nil` |
 | 同時に開く数 | 1 つまで。開いている間に届いた割り込み・構成の変更では、新しい空白区間を開かない（§5 の表） |
 
 - 割り込みの理由（`interruption`・`built_in_mic_muted`・`route_disconnected`）では、空白区間は必ず Chunk の境界にある（開く前に短い Chunk を確定するため）。`overrun`・`route_change`・`media_reset` の空白区間は、Chunk の途中にありうる。文字起こしの Overlap の判定（[transcription.md](transcription.md) §4.2）は、Chunk の開始位置にある空白区間だけを見る。
@@ -1291,7 +1296,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | 15 | sample rate の変化（結合） | 合成音声を 48 kHz で流し、途中で 24 kHz に変えて再構築する。出力のサンプル番号が連続し、空白区間が 1 つ記録されること | TST-AUD-05 |
 | 16 | 時刻の正（結合） | 録音の途中で壁時計を進める・戻す。Chunk の位置が変わらないこと | TST-AUD-06 |
 | 17 | 割り込みと再開（結合） | 差し替えたセッションで割り込みを流す。割り込み前の音声が短い Chunk になり、再開後のサンプルが次の連番の Chunk に入り、空白区間の長さが手動の時計で進めた分になること | TST-INT-01、FR-INT-01 |
-| 18 | 開始の失敗・開始の取り消し（結合） | 入力の開始を失敗させる・最初のバッファを届けない。`idle` に戻り、無効化が呼ばれ、会議が残らないこと。`preparing` で停止を要求すると、`stop_requested` を経ずに同じ後始末で `idle` に戻り、その後に届いた最初のバッファ・開始の失敗が拒否されること。入力の開始の呼び出しを戻さないまま停止すると、閉鎖の手続きが行われ、後始末の前の `startRequested` が拒否されること | SEC-PRV-02 |
+| 18 | 開始の失敗・開始の取り消し（結合） | 入力の開始を失敗させる・最初のバッファを届けない。`idle` に戻り、無効化が呼ばれ、会議が残らないこと。`preparing` で停止を要求すると、`stop_requested` を経ずに同じ後始末で `idle` に戻り、その後に届いた最初のバッファ・開始の失敗が拒否されること。入力の開始の呼び出しを戻さないまま停止すると、閉鎖の手続きが行われ、後始末の前の `startRequested` が拒否されること。差し替えたセッションの `configureAndActivate()` を戻さないまま停止すると、時計の注入で `sessionDeactivateTimeoutMs` を過ぎた後に `stopCompleted` が届き、問題 `microphone_close_unconfirmed` が出ること。その後に有効化を戻すと、並べた無効化がその後に実行されること（停止の並びはそれを待たない）。次の録音の有効化が、その無効化より前に実行されないこと | SEC-PRV-02 |
 | 19 | 単体での再生（結合） | 保存した Chunk を `AVAudioFile` で開き、長さが記録と一致すること | TST-AUD-04 |
 
 ### 11.2 合成音声と差し替え
@@ -1410,7 +1415,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | 簡易 VAD の数値（−60 dBFS・0.15・200 ms・100 ms） | 本書で定めた設計値。Minutes P1 の実装とは照合していない（参照元のリポジトリが手元にない） | 文字起こしの結果と突き合わせて見直す。P2 で FR-STT-10 に使う前に再確認する |
 | category `record`・mode `default` が会議の録音に最適 | 基本設計 §11 のまま | 実機で比較して記録する |
 | `activate()`・`deactivate(options:)`（iOS 27 の非同期の API）の所要時間 | 確かめていない | 計測値（開始までの時間）で見る |
-| 2026-11-27〜30 に変えたコード片（§2 の `RecordingTuning`・`ConsentConfirmation` の注記、§3 の `AudioInput`・`CaptureSink`、§4.1 の `RingRead`・`CaptureHostTime`・`CaptureRingBuffer`（取り込みの時刻。11-30 に届いた時刻の印を追加）、§4.2 の `EngineAudioInput`、§4.5 の `WAVHeader.validate`、§5.1 の `RecordingEvent.resumptionRecommended`・`RecordingSession.earlyResumption`・`RecordingEffect.recordPendingInterruption`、§5.2 の `capturing`）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 録音の実装の最初に確かめる |
+| 2026-11-27〜30 に変えたコード片（§2 の `RecordingTuning`・`ConsentConfirmation` の注記、§3 の `AudioInput`・`CaptureSink`、§4.1 の `RingRead`・`CaptureHostTime`・`CaptureRingBuffer`（取り込みの時刻。11-30 に届いた時刻の印を追加）、§4.2 の `EngineAudioInput`、§4.5 の `WAVHeader.validate`、§5.1 の `RecordingEvent.resumptionRecommended`・`RecordingSession.earlyResumption`・`RecordingEffect.recordPendingInterruption`、§5.2 の `capturing`、11-30 に足した `RecordingTuning.sessionDeactivateTimeoutMs`）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 録音の実装の最初に確かめる |
 | tap に届くバッファのホスト時刻を、空白区間の長さに使う単調時計の値に直せる（§4.1 の取り込みの時刻） | 確かめていない。tap はホスト時刻をそのまま渡し（§4.2）、リングバッファは最初のフレームの値を 1 回だけ記録して `read` の結果で返す（§4.1）。単調時計の値への直し方は決めていない: ホスト時刻はスリープ中に進まない時計なので、直し方（取り込みの直後に両方の時計を読んで差を足すなど）を実装で決める。ホスト時刻が無効なときに tap が読む `mach_absolute_time()` が、`AVAudioTime` のホスト時刻と同じ時計であること、無効になる頻度も確かめていない（計測値で数える） | 録音の実装（Mac）と TST-DEV-02（数分の中断の空白区間の長さ） |
 | §5.4 の待機の時間の上限（5 秒・3 秒・2 秒）が妥当 | 設計値 | TST-DEV-01・02 の結果で見直す |
 | 戻っていない入力の開始の呼び出しの外から、入力を止めて閉じたことを確かめられる（§5.4 の②・③） | OS の実装による。確かめていない | 録音の実装（Mac）と TST-DEV-02 |

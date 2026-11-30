@@ -333,7 +333,7 @@ public struct ExportSnapshot: Equatable, Sendable {
     public let gaps: [MeetingDocument.GapRecord]
     /// lossRecord・隔離した連番・長さが不明な欠落
     public let losses: LossSummary
-    /// タイトル・開始日時・確定方式・入力経路の履歴・会議の状態
+    /// タイトル・開始日時・確定方式・停止の記録（MeetingDocument.StopRecord。目録の stop の元）・入力経路の履歴・会議の状態
     public let metadata: MeetingMetadata
 }
 
@@ -619,6 +619,8 @@ public struct ExportManifest: Equatable, Sendable, Codable {
     /// 長さの分からない欠落があり、totalSamples が既知の分だけである
     public var totalSamplesIsPartial: Bool
     public var finalizationMode: FinalizationMode?
+    /// 停止の記録（停止理由と検出時刻。meeting.json の stop と同じ値）。停止を記録する前（録音中）なら nil
+    public var stop: MeetingDocument.StopRecord?
     public var chunks: [Chunk]
     public var omissions: [Omission]
     public var gaps: [MeetingDocument.GapRecord]
@@ -626,7 +628,7 @@ public struct ExportManifest: Equatable, Sendable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case formatVersion, appVersion, meetingId, title, startedAt, totalSamples, totalSamplesIsPartial
-        case finalizationMode, chunks, omissions, gaps, routes
+        case finalizationMode, stop, chunks, omissions, gaps, routes
     }
 
     /// finalizationMode は欄を必ず書き、nil（確定待ち）は明示の null にする（Chunk と同じ理由）
@@ -644,6 +646,11 @@ public struct ExportManifest: Equatable, Sendable, Codable {
         } else {
             try container.encodeNil(forKey: .finalizationMode)
         }
+        if let stop {
+            try container.encode(stop, forKey: .stop)
+        } else {
+            try container.encodeNil(forKey: .stop)
+        }
         try container.encode(chunks, forKey: .chunks)
         try container.encode(omissions, forKey: .omissions)
         try container.encode(gaps, forKey: .gaps)
@@ -658,13 +665,14 @@ public struct ExportManifest: Equatable, Sendable, Codable {
 | `meetingId`・`title`・`startedAt` | 会議 ID、タイトル、開始日時（UTC の経過ミリ秒） |
 | `totalSamples`・`totalSamplesIsPartial` | 既知の分の総サンプル数と、長さの分からない欠落があるか |
 | `finalizationMode` | 確定方式（`barrier`・`acknowledged_loss`）。確定待ちなら `null` |
+| `stop` | 停止の記録: 停止理由（`StopReason` の rawValue: `manual`・`interruption_unresumed`・`no_input`・`disk_full`・`write_failed`・`terminated`。[architecture.md](architecture.md) §5）と検出時刻（UTC の経過ミリ秒）。書き出しの開始時のスナップショットの会議のメタデータ（§3.4 の `ExportSnapshot.metadata` の停止の記録。保存の actor のメモリ上の状態で、`meeting.json` の `stop` と同じ値）から写す。停止を記録していなければ `null`。実機試験（TST-DEV-05・06、DV-INT-12）は停止理由をこの欄から読む（[device-test-design.md](../04-test-records/device-test-design.md) §4） |
 | `chunks` | 入れた Chunk ごとに、連番・開始サンプル・サンプル数・保存時の SHA-256・検証の結果（`verified`・`hash_mismatch`・`unverified`）。WAV は連番で対応する（`mic/{連番}.wav`）。**位置の分からない録音**（§2 の例外）は開始サンプルが `null` で、保存時のハッシュの記録を読めなければ SHA-256 も `null`・検証の結果は `unverified` になる。開始サンプルが分かっている Chunk は、常に数値である。位置の分からない録音のサンプル数は `totalSamples` に数えず、`totalSamplesIsPartial` を `true` にする |
 | `omissions` | 入れていない区間ごとに、連番・開始サンプル・サンプル数（分からなければ `null`）・理由（欠番・ファイル欠損・不正なヘッダ・隔離・失われた未保存・メモリ上の未保存） |
-| `gaps` | 空白区間（位置・長さ・理由・開始日時） |
+| `gaps` | 空白区間（位置・長さ・理由・開始日時。閉じた時刻が届いた時刻による上限かの印 `endIsArrivalBound`。真なら長さは上限で、直後の音声と時間軸の上で重なりうる。[recording.md](recording.md) §4.1） |
 | `routes` | 入力経路の履歴（種別・sample rate・チャンネル数・理由）。機器の名前は、アプリが記録していないので入らない |
 
 - 欄の順序を固定して符号化する（`PersistedJSON.encode`）。同じ内容から、同じバイト列になる。
-- `chunks` の `startSample`・`sha256`、`omissions` の `startSample`・`sampleCount`、目録の `finalizationMode` は、値がなくても欄を省かず、`null` を書く。合成された `Codable` は `nil` の欄を省くので、`ExportManifest`・`ExportManifest.Chunk`・`ExportManifest.Omission` は `encode(to:)` を自分で書き、これらの欄を `encodeNil(forKey:)` で書く（`PersistedJSON.encode` の実装によらない。§10.1 の 13・22 で、目録の JSON にこれらの欄が `null` として現れることを確かめる）。
+- `chunks` の `startSample`・`sha256`、`omissions` の `startSample`・`sampleCount`、目録の `finalizationMode`・`stop` は、値がなくても欄を省かず、`null` を書く。合成された `Codable` は `nil` の欄を省くので、`ExportManifest`・`ExportManifest.Chunk`・`ExportManifest.Omission` は `encode(to:)` を自分で書き、これらの欄を `encodeNil(forKey:)` で書く（`PersistedJSON.encode` の実装によらない。§10.1 の 13・22 で、目録の JSON にこれらの欄が `null` として現れることを確かめる）。
 - 緊急書き出し（§7）の目録では、未保存の Chunk は保存時のハッシュの記録を持たないので、`sha256` は `null`、`exportedSHA256` は書き出した WAV のバイト列の値、`verification` は `unverified` にする。
 - 受け取った側は、`chunks` の `exportedSHA256`（書き出した WAV の値）と、展開した WAV のハッシュを比べて、転送の後の改変の有無を確かめられる。`sha256` は保存時の録音のハッシュ（ハッシュの記録）で、書き出した WAV と比べる値ではない。`verification` が `hash_mismatch` の Chunk では `sha256` と書き出した WAV の値が異なり（保存時と内容が違うことを示す）、`unverified` の Chunk では `sha256` が `null` である。
 - 目録には会議のメタデータ（D3）が入る。書き出しは利用者の意思なので含める（基本設計 §10）。文字起こしの本文（D2）は入れない。
@@ -916,7 +924,7 @@ public enum TranscriptLine {
 | 冒頭 | タイトル、開始日時、長さ、エンジンの情報、版 | 1 行目にタイトル、2 行目に「開始: … ／ 長さ: … ／ エンジン: … ／ 版: N」、3 行目は空 |
 | 欠落の概要（例外確定の会議） | `lossRecord` | 「この会議は、録音の一部（N か所）が欠けた状態で確定しています」 |
 | セグメント | `segments` | `[HH:MM:SS] 本文` |
-| 空白区間 | `gaps` | `[HH:MM:SS] （録音が中断していました。約 N 分。連結した録音では HH:MM:SS の位置）` |
+| 空白区間 | `gaps` | `[HH:MM:SS] （録音が中断していました。約 N 分。連結した録音では HH:MM:SS の位置）`。印 `endIsArrivalBound` のある空白区間は「約 N 分（最大）。この後の時刻は、実際より遅れていることがあります」とする（長さとその後の会議時刻を正確な時刻として示さない） |
 | 失敗区間 | `failedChunks` | `[HH:MM:SS] （この区間は文字起こしに失敗しました）` |
 | 利用できなかった区間 | `unavailableChunks` | `[HH:MM:SS] （この区間の録音は失われました。約 N 秒。連結した録音では HH:MM:SS の位置から無音）` |
 | 長さの分からない欠落 | 範囲が `null` のもの | `（この区間の録音は失われました。長さは不明）`（時刻・長さ・位置を書かない） |
@@ -981,7 +989,7 @@ public enum TranscriptLine {
 | 6 | WAV のバイト列 | メモリ上の PCM から作った WAV が、ヘッダの検証に通ること | FR-EXP-04 |
 | 7 | CRC-32 | 既知の値（`123456789` → `CBF43926`） | FR-EXP-01 |
 | 8 | アーカイブの書き込み（結合） | 同じ入力から同じバイト列になること。OS の標準機能で展開でき、各ファイルの内容が元と一致すること | FR-EXP-01 |
-| 9 | 録音一式（結合） | 目録の Chunk の一覧・SHA-256・検証の結果が、会議の内容と一致すること。アーカイブの中身が、目録と Chunk だけであること | FR-EXP-01 |
+| 9 | 録音一式（結合） | 目録の Chunk の一覧・SHA-256・検証の結果が、会議の内容と一致すること。目録の `stop`（停止理由と検出時刻）が会議の停止の記録と一致し、停止の記録がない会議では欄が `null` として現れること。アーカイブの中身が、目録と Chunk だけであること | FR-EXP-01、FR-INT-05 |
 | 10 | 連結した録音（結合） | 全体のサンプル数が計画と一致し、`AVAudioFile` で開けること。欠落した区間が無音であること | FR-EXP-01 |
 | 11 | 完全性（結合） | Chunk を 1 バイト変えてから書き出す。警告が出て、目録に印が付くこと。版のファイルを変えると、文字起こしの書き出しが拒否されること | SEC-INT-01・03 |
 | 12 | 未保存の Chunk がある会議（結合） | 案内が出ること。ZIP に未保存の Chunk が入らず、目録の `omissions` に入ること。連結した録音で、その区間が無音になること | FR-EXP-01 |
@@ -1068,7 +1076,7 @@ public enum TranscriptLine {
 | 申し送り | 解決 | 節 |
 | --- | --- | --- |
 | ZIP の各ヘッダのバイト配置（Minutes `src/export/zip.ts` を基準にする） | ローカルファイルヘッダ（30 バイト）・中央ディレクトリのヘッダ（46 バイト）・終端（22 バイト）の配置を表にし、`ZIPFormat` として実装した。参照元が手元にないため、公開の仕様から起こし、OS 標準の機能で展開できることを確かめた | §4.1 |
-| 目録の項目と形式の版 | `ExportManifest`（形式の版 1）。入れた Chunk・入れていない区間・空白区間・経路・確定方式 | §4.2 |
+| 目録の項目と形式の版 | `ExportManifest`（形式の版 1）。入れた Chunk・入れていない区間・空白区間・経路・確定方式・停止の記録 | §4.2 |
 | 書き出しの開始時のスナップショット（保存済みの Chunk の一覧・未保存の記録・空白区間・欠落の記録・会議のメタデータを、保存の actor の中断点を含まない 1 つのメソッドの中で、DB を読まずに actor のメモリ上の状態から取得する問い合わせ）の型と、これらの値を actor のメモリ上に持つ形・書き込みの前に状態へ反映する順序、書き出しの途中の保存の再試行の成功がスナップショットを変えないことの保証の方法（§2・§4.1） | 型は `ExportSnapshot`（`ExportSource.exportSnapshot(of:)`）。`MeetingStore` が会議ごとの `MeetingState`（値型）を持ち、どの変更も同じ同期のメソッドの中で状態を先に更新してから書き込みを発行する。スナップショットは `await` のないメソッドで作る値型の写しで、後の再試行の成功を見ない | §3.4 |
 | 共有シートを包む部品と、完了の受け取り方 | `ActivityShareSheet`。`completionWithItemsHandler` で完了と取り消しを受け取り、後始末へつなぐ | §3.3 |
 | メモリ上のデータを直接渡す経路の実装 | `ShareItem.data`: `NSItemProvider` にデータの種類と中身を登録して、共有シートの項目にする。緊急書き出しは事前の空き容量の確認をせず、一時のディレクトリ・ファイルを作れなければこの経路へ移る | §3.1・§7 |
@@ -1091,7 +1099,7 @@ public enum TranscriptLine {
 | 120 分の録音一式を作るのにかかる時間 | 測っていない | 書き出しの実装（進み具合を表示する） |
 | Markdown のエスケープの対象の文字が、十分である | 一般的な記法の文字を対象にした。表示するアプリの方言による | 書き出した Markdown を、代表的なアプリで開いて確かめる |
 | 連結した録音の上限（4 GiB 未満。約 37 時間分） | 実用上は届かない | — |
-| 2026-11-27〜29 に変えた・足したコード片（§2 の `WAVAnnotation`、§3.4 の `ExportSnapshot`・`ExportSource`、§4.2 の `ExportManifest.Chunk` の `startSample`・`sha256` の省略可能化と `encode(to:)`・`Verification.unverified`、§8 の `MarkdownEscaper` のスカラーでの比較）がビルドできる | ビルドしていない（§10.3 の確認は、それより前の版のもの） | 書き出しの実装の最初にビルドとテストで確かめ、本書を直す |
+| 2026-11-27〜30 に変えた・足したコード片（§4.2 の `ExportManifest.stop`（11-30）、§2 の `WAVAnnotation`、§3.4 の `ExportSnapshot`・`ExportSource`、§4.2 の `ExportManifest.Chunk` の `startSample`・`sha256` の省略可能化と `encode(to:)`・`Verification.unverified`、§8 の `MarkdownEscaper` のスカラーでの比較）がビルドできる | ビルドしていない（§10.3 の確認は、それより前の版のもの） | 書き出しの実装の最初にビルドとテストで確かめ、本書を直す |
 
 ---
 
