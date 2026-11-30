@@ -645,8 +645,20 @@ def inline_link_tail(text: str, position: int) -> Optional[Tuple[str, int]]:
     while at < len(text) and text[at] in " \t\n":
         at += 1
     if text.startswith("<", at):
-        close = text.find(">", at)
-        if close < 0 or re.search(r"[<\n]", text[at + 1:close]) or close == at + 1:
+        # 最初のエスケープしていない「>」で閉じる。中のエスケープしていない「<」と改行だけを拒み、エスケープした「\<」「\>」は
+        # リンク先の文字として読む（CommonMark。エスケープは check_link が戻す）
+        close, scan = -1, at + 1
+        while scan < len(text):
+            if text[scan] == "\\" and scan + 1 < len(text) and text[scan + 1] in ASCII_PUNCTUATION:
+                scan += 2
+                continue
+            if text[scan] in "<\n":
+                break
+            if text[scan] == ">":
+                close = scan
+                break
+            scan += 1
+        if close < 0 or close == at + 1:
             return None
         destination = text[at:close + 1]
         at = close + 1
@@ -687,22 +699,27 @@ def mask_code_spans(text: str) -> str:
       文字どおりで、中のコメントの形はコメントにしない。閉じる連続がなければ文字のまま読む。
     - リンクの文を閉じる「]」に、成立するリンク先とタイトル（inline_link_tail）が続けば、閉じる「)」までをそのまま残す。
       リンク先・タイトルの中の逆引用符はコードの区切りにしない（「]」の前に始まったコードは、そのまま「]」を含む）。
+      「[」がまだリンクの始まりになりうるかは link_destinations と同じ規則（Opener の active）で決める。内側のリンクが成立して
+      成立しない外側のリンクのタイトルの逆引用符は、コードの区切りとして読む。
     """
     out: List[str] = []
     position = 0
-    openers = 0  # 閉じていない「[」の数（リンクの文を閉じる「]」の判定に使う）
+    openers: List[Opener] = []  # 閉じていない「[」（リンクの文を閉じる「]」の判定に使う）
+    previous = ""  # 直前に読んだ文字（画像の「![」の判定に使う）
     while position < len(text):
         char = text[position]
         following = text[position + 1:position + 2]
         if char == "\\" and following and following in ASCII_PUNCTUATION:
             out.append(text[position:position + 2])
             position += 2
+            previous = char
             continue
         if text.startswith("<!--", position):
             close = text.find("-->", position + 4)
             if close >= 0:
                 out.append("\n" * text.count("\n", position, close + 3))
                 position = close + 3
+                previous = ""
                 continue
         if char == "`":
             run = BACKTICK_RUN.match(text, position)
@@ -715,17 +732,25 @@ def mask_code_spans(text: str) -> str:
                 continue
             out.append("".join("\n" if item == "\n" else " " for item in text[position:closing.end()]))
             position = closing.end()
+            previous = ""
             continue
         if char == "[":
-            openers += 1
+            openers.append(Opener(previous == "!"))
         elif char == "]" and openers:
-            openers -= 1
-            tail = inline_link_tail(text, position + 1)
+            opener = openers.pop()
+            tail = inline_link_tail(text, position + 1) if opener.active else None
             if tail is not None:
                 out.append(text[position:tail[1] + 1])
                 position = tail[1] + 1
+                previous = ""
+                # リンクの中にリンクは入らない（link_destinations と同じ）。画像でないリンクが成立したら、囲む画像でない「[」は
+                # リンクの始まりにならない
+                if not opener.image:
+                    for outer in openers:
+                        outer.active = outer.active and outer.image
                 continue
         out.append(char)
+        previous = char
         position += 1
     return "".join(out)
 
@@ -1315,6 +1340,9 @@ class Checker:
             # 引用の中の判定を始め直す（怠惰な続きの行では始め直さない）
             quoted_code = IndentedCode()
             quoted_code_depth = 0
+            # 引用の中で閉じていない HTML のコメントの引用の深さ（なければ None）。閉じる印のある行か、引用の終わりまでが
+            # HTML のブロックで、リンクとして確かめない（引用でないコメントは prose_lines が除く）
+            quoted_comment: Optional[int] = None
             for number, line in prose_lines(text):
                 # 引用の行は、印を除いた本文で段落の続きを判定する（「> [例」「> 続き](x.md)」を 1 つの段落として読む）。
                 # 印だけの行（空の引用の行）は段落を切り、引用が深くなる（入れ子に入る）と段落を切る。浅くなる行（「>」が減る・
@@ -1329,11 +1357,22 @@ class Checker:
                 if starts and depth != quoted_code_depth:
                     quoted_code = IndentedCode()
                     quoted_code_depth = depth
-                if number != previous + 1:
+                adjacent = number == previous + 1
+                if not adjacent:
                     code.interrupt()
                     quoted_code.interrupt()
                 previous = number
                 continued = False
+                if quoted_comment is not None:
+                    # 同じ引用の中で続く行（深さが浅くならず、間に別のブロックがない）はコメントの中。閉じる印のある行も
+                    # 全体が HTML のブロックなので確かめない。引用が終われば、コメントも終わる
+                    if adjacent and depth >= quoted_comment:
+                        if "-->" in body:
+                            quoted_comment = None
+                        code.interrupt()
+                        quoted_code.interrupt()
+                        continue
+                    quoted_comment = None
                 # 引用の中のコードフェンスの行はリンクとして確かめない（言語の指定は上で確かめた）
                 if number in quoted:
                     code.interrupt()
@@ -1347,7 +1386,10 @@ class Checker:
                 # コメントで始まる行は、行の全体が HTML のブロックで、閉じた後ろの文字もリンクにならない（CommonMark）。
                 # 段落も切れる。引用の中では印を除いた本文で判定する（「> <!-- 注 -->」も HTML のブロック）。
                 # コード片の印の照合は check_snippets が別に行う
-                if COMMENT_OPEN.match(body):
+                opened_comment = COMMENT_OPEN.match(body)
+                if opened_comment:
+                    if depth > 0 and "-->" not in body[opened_comment.end():]:
+                        quoted_comment = depth
                     code.interrupt()
                     quoted_code.interrupt()
                     continue

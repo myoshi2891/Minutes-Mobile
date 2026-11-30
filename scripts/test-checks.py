@@ -204,9 +204,46 @@ def settings_sdk_timeout_case() -> None:
             failures.append(f"settings: {label}: SDK の版の問い合わせの扱いが違う（{name!r}・判定できない {raised}・{elapsed:.1f} 秒）")
 
 
+def settings_fstat_error_case() -> None:
+    """load_plist で開いた記述子の fstat が失敗したら、記述子を閉じてから経路つきの Unreadable にすること（OSError のまま
+    main を抜けて、終了コード 2 の診断を出せなくならない）。"""
+    global count
+    count += 1
+    spec = importlib.util.spec_from_file_location("check_project_settings", SCRIPTS / "check-project-settings.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "Info.plist"
+        path.write_bytes(plistlib.dumps({}))
+        saved_fstat, saved_close = os.fstat, os.close
+        closed: List[int] = []
+
+        def failing_fstat(descriptor: int) -> os.stat_result:
+            raise OSError(5, "fstat の失敗（試験）")
+
+        def recording_close(descriptor: int) -> None:
+            closed.append(descriptor)
+            saved_close(descriptor)
+
+        os.fstat, os.close = failing_fstat, recording_close
+        try:
+            module.load_plist(path)
+            outcome = "例外なし"
+        except module.Unreadable as error:
+            outcome = "Unreadable" if str(path) in str(error) else f"経路のない Unreadable（{error}）"
+        except OSError as error:
+            outcome = f"OSError のまま（{error!r}）"
+        finally:
+            os.fstat, os.close = saved_fstat, saved_close
+    if outcome != "Unreadable" or len(closed) != 1:
+        failures.append(f"settings: fstat の失敗の扱いが違う（{outcome}・閉じた記述子 {len(closed)} 個）")
+
+
 def test_settings() -> None:
     global count
     settings_sdk_timeout_case()
+    settings_fstat_error_case()
     count += 1
     sample = '{"a": ["x,]", "y",], "b": {"c": "d,}",},}'
     if json.loads(strip_trailing_commas(sample)) != {"a": ["x,]", "y"], "b": {"c": "d,}"}}:
@@ -4972,16 +5009,22 @@ def pre_push_interrupted_case() -> None:
         # 専用の作業ツリーを移したまま強制終了しても、次の検査が元の場所に戻して検査する（登録が古いままの場合を含む）。
         # フックと同じく、移す前に管理ディレクトリ（実体のパス）を移し先の admin に記録する。記録がない・合わない移し先は、
         # 移さず・登録も直さず・消さずに止める（印だけでは、印のある別の作業ツリーと区別できない）
-        admin = os.path.realpath(git("-C", str(snapshot), "rev-parse", "--path-format=absolute", "--git-dir"))
-        for label, registered, record in (("登録も移した", True, admin), ("登録が古いまま", False, admin),
-                                          ("記録がない", False, None), ("記録が合わない", False, admin + "-other")):
+        # 前の場面の戻しが失敗して専用の作業ツリーがないなら、git の操作と一時の置き場所の作成の前に、名前のある失敗として止める
+        scenarios: List[Tuple[str, bool, Optional[str]]] = []
+        if not (snapshot / ".git").is_file():
+            failures.append(f"pre-push: 移したまま終わった場合を試す専用の作業ツリーがない（{snapshot}）")
+        else:
+            admin = os.path.realpath(git("-C", str(snapshot), "rev-parse", "--path-format=absolute", "--git-dir"))
+            scenarios = [("登録も移した", True, admin), ("登録が古いまま", False, admin),
+                         ("記録がない", False, None), ("記録が合わない", False, admin + "-other")]
+        for label, registered, record in scenarios:
             count += 1
             out.unlink(missing_ok=True)
-            held = Path(f"{snapshot}.work.killed")
-            held.mkdir()
             if not (snapshot / ".git").is_file():
                 failures.append(f"pre-push: 移したまま終わった場合（{label}）を試す専用の作業ツリーがない（{snapshot}）")
                 break
+            held = Path(f"{snapshot}.work.killed")
+            held.mkdir()
             if record is not None:
                 (held / "admin").write_text(record, encoding="utf-8")
             if registered:
@@ -6995,7 +7038,7 @@ def tracked_case(label: str, want_code: int, want_text: str, ignore: Optional[st
                  files: Optional[Dict[str, str]] = None, repository: bool = True,
                  after_add: Optional[Callable[[Path], None]] = None,
                  extra_env: Optional[Callable[[Path], Dict[str, str]]] = None,
-                 subdirectory: Optional[str] = None) -> None:
+                 subdirectory: Optional[str] = None, name: str = "repository") -> None:
     """一時ディレクトリに Git のリポジトリを作り、.gitignore を越えて（--force）ファイルをインデックスに入れてから検査する。
     after_add はインデックスに入れた後に作業ツリー・インデックスを変える。extra_env は検査の実行にだけ足す変数を返す。
     準備と検査は、開発者の設定とリポジトリを指す変数を引き継がない 1 つの環境（isolated_git_env）で行う。
@@ -7003,7 +7046,7 @@ def tracked_case(label: str, want_code: int, want_text: str, ignore: Optional[st
     同じ親の下に入り、準備の失敗・正常な終了のどちらでも親ごと消える）。"""
     env = isolated_git_env()
     with tempfile.TemporaryDirectory() as parent:
-        root = Path(parent) / "repository"
+        root = Path(parent) / name
         root.mkdir()
         directory = str(root)
         contents = {"Sources/App.swift": "let a = 1\n"}
@@ -7070,6 +7113,12 @@ def tracked_replace_gitignore(root: Path) -> None:
     original = output("rev-parse", ":.gitignore")
     replacement = output("hash-object", "-w", str(good))
     output("replace", original, replacement)
+
+
+def tracked_untracked_nested_gitignore(root: Path) -> None:
+    """取り消しの行を持つ入れ子の .gitignore を、インデックスに入れずに作業ツリーにだけ作る。"""
+    (root / "Tests").mkdir(parents=True, exist_ok=True)
+    (root / "Tests" / ".gitignore").write_text("!*.wav\n", encoding="utf-8")
 
 
 def tracked_symlink_gitignore(root: Path) -> None:
@@ -7162,6 +7211,8 @@ def test_tracked() -> None:
     # --root はリポジトリの起点に限る（下位のディレクトリでは、その下だけを検査して合格にしうる）
     tracked_case("--root がリポジトリの下位のディレクトリなら読めないとする", 2, "リポジトリの起点",
                  files={"Tests/rec.wav": "RIFF"}, subdirectory="Sources")
+    # 起点の名前の末尾の空白は名前の一部である（git の出力から改行だけを除く。strip で別のディレクトリと見なさない）
+    tracked_case("末尾に空白のある名前のリポジトリを起点として認める", 0, "OK", name="repository ")
     tracked_case("インデックスにない .gitignore は合格にしない", 1, "インデックスにない",
                  after_add=lambda root: tracked_git(root, "rm", "--cached", "--quiet", ".gitignore"))
     # シンボリックリンク（mode 120000）の .gitignore は、blob に必須の行があっても合格にしない（git は規則を読まない）
@@ -7176,8 +7227,10 @@ def test_tracked() -> None:
     # git を起動できない（PATH にない）場合も、例外で落ちずに「読めない」（終了コード 2）で失敗する
     tracked_case("git を起動できない", 2, "git を起動できない", extra_env=lambda root: {"PATH": str(root.parent / "no-git")})
     # パスの指定の解釈を変える変数は外す（:(glob) を名前そのものとして読ませて、入れ子の .gitignore を見落とさない）
+    # 入れ子の .gitignore はインデックスに入れずに（after_add で）作る。インデックスにあるとスナップショットから見つかり、
+    # パスの指定（:(glob)**/.gitignore）を通らない
     tracked_case("外から引き継いだ GIT_LITERAL_PATHSPECS で入れ子の .gitignore を見落とさない", 1, "Tests/.gitignore",
-                 files={"Tests/.gitignore": "!*.wav\n"}, extra_env=lambda root: {"GIT_LITERAL_PATHSPECS": "1"})
+                 after_add=tracked_untracked_nested_gitignore, extra_env=lambda root: {"GIT_LITERAL_PATHSPECS": "1"})
     # 置き換えのオブジェクトで、インデックスの .gitignore を合格する内容に見せかけさせない
     tracked_case("置き換えのオブジェクトを使わずにインデックスの内容を読む", 1, "*.wav の行がない",
                  ignore=replaced(OK_GITIGNORE, "*.wav\n", ""), after_add=tracked_replace_gitignore)
@@ -8420,6 +8473,19 @@ def run_docs_cases() -> None:
         ("画像を含むリンクの画像", "[![図](missing.png)](../README.md)", "missing.png"),
         ("画像の文の中のリンクの外側の画像", "![図 [内](../README.md)](missing.png)", "missing.png"),
         ("画像の中のリンクで無効になる外側", "[外 ![図 [内](../README.md)](../README.md)](missing.md)", ""),
+        # 成立しない外側のリンクのタイトルの逆引用符はコードを開く（コードの中のリンクの形は確かめない）。
+        # 成立するリンクのタイトルの逆引用符はコードを開かない（上の「タイトルの中の逆引用符の後のリンク」）
+        ("成立しない外側のリンクのタイトルの逆引用符", '[外 [内](../README.md)](../README.md "題 `") [後](missing.md) 続き `', ""),
+        # 山括弧のリンク先の中のエスケープした「<」「>」はリンク先の文字（最初のエスケープしていない「>」で閉じる）
+        ("山括弧のリンク先の中のエスケープした「>」", "[例](<missing\\>file.md>)", "missing>file.md"),
+        ("山括弧のリンク先の中のエスケープした「<」", "[例](<missing\\<file.md>)", "missing<file.md"),
+        ("山括弧のリンク先の中のエスケープしていない「<」", "[例](<missing<file.md>)", ""),
+        # 引用の中で閉じていないコメントは、閉じる印のある行か引用の終わりまで続く
+        ("引用の中の行をまたぐコメントの中のリンク", "> <!-- 注\n> [例](missing.md)\n> -->", ""),
+        ("引用の中のコメントを閉じる行のリンク", "> <!-- 注\n> [例](missing.md) -->", ""),
+        ("引用の中のコメントの空の引用の行の後", "> <!-- 注\n>\n> [例](missing.md)\n> -->", ""),
+        ("引用の中のコメントが閉じた後のリンク", "> <!-- 注\n> -->\n> [例](missing.md)", "missing.md"),
+        ("引用が終わった後のリンク", "> <!-- 注\n\n[例](missing.md)", "missing.md"),
         ("エスケープした「!」の入れ子の外側", "\\![外 [内](../README.md)](missing.md)", ""),
         ("段落をまたぐ括弧", "[例\n\n続き](missing.md)", ""),
         ("次の行のリンク先", '[例](\nmissing.md)', "missing.md"),
