@@ -1721,7 +1721,7 @@ UI テストは、録音・音声認識・空き容量・保存ルートを差�
 | `-uiTestConsent` | `none`・`accepted` | 初回説明を読了済みにするか（`accepted` で読了済み）。**録音ごとの同意確認は、どちらの値でも省略しない**（FR-CNS-01） |
 | `-uiTestMicrophone` | `granted`・`denied`・`undetermined` | マイクの権限（TST-INT-06） |
 | `-uiTestAudioInput` | `sine`・`silence`・`none` | 録音の入力（合成した音声。TST-GEN-08） |
-| `-uiTestSpeechEngine` | `fake`・`unavailable` | 音声認識エンジン |
+| `-uiTestSpeechEngine` | `fake`・`unavailable`・`asset_missing` | 音声認識エンジン |
 | `-uiTestFreeSpace` | バイト数 | 空き容量 |
 
 本番のビルドで無効にする方法:

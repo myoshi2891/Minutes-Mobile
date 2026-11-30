@@ -1005,7 +1005,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | `interrupted_resuming` | `restartSucceeded` | `capturing` | `recordRoute(resumed)` → 保留した事象を配り直す |
 | `interrupted_resuming` | `restartFailed(段)` | `interrupted_waiting` | `abortRestart(通知の予約: 段が cancel_notice・close_gap のときだけ)` → `report(interruptedNotResumed)` |
 | `rebuilding_draining` | `drainCompleted` | `rebuilding_restarting`（世代+1） | `restart` |
-| `rebuilding_draining` | `interruptionBegan` | `interrupted_draining`（世代+1） | `scheduleNotice`（再構築の始まりの予約を同じ識別子で置き換える。§7。二重に予約しない） → `stopInput` → `drainAndFlush` → `sealPartialChunk` → `post(drainCompleted)`（空白区間は再構築の理由のまま） |
+| `rebuilding_draining` | `interruptionBegan(理由, 時刻)` | `interrupted_draining`（世代+1） | `scheduleNotice`（再構築の始まりの予約を同じ識別子で置き換える。§7。二重に予約しない） → `recordPendingInterruption(理由, 時刻)` → `stopInput` → `drainAndFlush` → `sealPartialChunk` → `post(drainCompleted)`。割り込みの記録の永続化は、`capturing` の行と同じく `stopInput` より前に依頼し、排出の完了を待たない。空白区間は新しく開かず、再構築の始まりで開いた空白区間の理由（`route_change`・`media_reset`）のまま使う。割り込みの記録は、その開いている空白区間に関連付ける（§5.4 の「再構築の途中の割り込み」。起動時の復旧が別の空白区間を作らない） |
 | `rebuilding_draining` | `configurationChanged`・`mediaServicesReset`・`routeChanged` | `rebuilding_draining` | なし |
 | `rebuilding_draining` | `stopRequested(理由)` | `stopping`（世代+1） | 停止の並び |
 | `rebuilding_restarting` | `restartSucceeded` | `capturing` | `recordRoute(configuration_changed または media_reset)` → 保留した事象を配り直す |
@@ -1100,7 +1100,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | `abortRestart(通知の予約)` | 入力を止める → 保持したサンプルを捨てる → セッションを無効化する → 指定があれば中断通知を予約する | 失敗しない |
 | `discardHeldSamples` | 保持したサンプルを捨てる（空白区間が開いたままなので、Chunk に入れない） | — |
 | `scheduleNotice` | 中断通知を予約する（§7） | `report(noticeSchedulingFailed)`（録音には影響しない） |
-| `recordPendingInterruption(理由, 時刻)` | 割り込みの記録の識別子（UUID。注入した生成器で作る）を作って控え、保存の actor の永続化の操作に、録音中の会議の識別子・割り込みの記録の識別子・理由・事象時刻を渡す（`meeting.json` の `pendingInterruption`。§5.4）。永続化の完了は待たずに次の副作用へ進む。後の `openGap` は、控えた識別子を空白区間の `interruptionId` にする | 記録は保存の actor のメモリ上に残り、再試行する（§5.4 の「永続化できなかった場合」）。録音には影響しない |
+| `recordPendingInterruption(理由, 時刻)` | 割り込みの記録の識別子（UUID。注入した生成器で作る）を作って控え、保存の actor の永続化の操作に、録音中の会議の識別子・割り込みの記録の識別子・理由・事象時刻を渡す（`meeting.json` の `pendingInterruption`。§5.4）。永続化の完了は待たずに次の副作用へ進む。後の `openGap` は、控えた識別子を空白区間の `interruptionId` にする（控えた識別子は、それを使った `openGap` か、下の関連付けで消す）。**開いている空白区間があるとき**（`rebuilding_draining` の `interruptionBegan`。§5.3 のとおり副作用は足した順に実行するので、再構築の始まりの `openGap` は先に終わっている）は、記録を開いている空白区間に関連付ける（§5.4 の「再構築の途中の割り込み」） | 記録は保存の actor のメモリ上に残り、再試行する（§5.4 の「永続化できなかった場合」）。録音には影響しない |
 | `submitMeetingStop(理由)` | 会議の状態遷移へ `stopRequested(理由)` を渡す | 状態の保存の失敗は [storage.md](storage.md) §5 |
 | `report(問題)`・`reportStartFailure(分類)` | 画面へ問題を渡し、ログと計測値に記録する（[architecture.md](architecture.md) §8.2） | — |
 
@@ -1148,6 +1148,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | 永続化できなかった場合 | 記録は保存の actor のメモリ上の状態に残る。`meeting.json` はファイル全体の世代で書くので、再試行は「新しい世代の書き込み」である（時間の上限による失敗・失敗の後に新しい世代で書き直す。[storage.md](storage.md) §5.1）。割り込みの開始の処理の上限（5 秒）までに永続化が終わらなくても、停止・再開へ進む |
 | 空白区間の記録で置き換える取引 | 排出が終わって開始位置が決まったら、保存の actor が 1 つのメソッドの中で、メモリ上の状態から `pendingInterruption` を除き、同じ識別子（`interruptionId`）を持つ空白区間を足す。続けて ①DB の取引（`recording_gaps` の行（`interruption_id` つき）と `meetings.total_samples` の更新）→ ②その状態の全体から `meeting.json` の新しい世代を書く（記録の削除と空白区間の追加が 1 つのファイルの置き換えで同時に起きる） |
 | 起動時の復旧での扱い | `pendingInterruption` があり、同じ識別子の空白区間が DB と `meeting.json` のどちらにもなければ、「開始位置が未確定の割り込みの記録」として基本設計 storage.md §8 の規則で空白区間を作る。同じ識別子の空白区間があれば、記録だけを除く（①の後・②の前に落ちた場合） |
+| 再構築の途中の割り込み（`rebuilding_draining` の `interruptionBegan`） | 空白区間の開始位置は再構築の始まりで決まっているので、開始位置の未確定な記録を残さない。`recordPendingInterruption` の処理で、保存の actor が 1 つのメソッドの中で、開いている空白区間（再構築の始まりの `openGap` で開いたもの。理由は `route_change`・`media_reset` のまま変えない）の `interruptionId` に割り込みの記録の識別子を入れ、`pendingInterruption` はメモリ上の状態にも入れない。続けて ①DB の取引（その `recording_gaps` の行の `interruption_id` の更新）→ ②その状態の全体から `meeting.json` の新しい世代を書く。記録が空白区間の件だけで表されるので、どの時点で落ちても `meeting.json` に関連付けのない `pendingInterruption` は残らず、起動時の復旧は空白区間を足さない（①の後・②の前に落ちた場合も、DB の行に同じ識別子があり、上の行の規則で記録だけを除く扱いになる）。割り込みの理由と事象時刻は空白区間に写さない（空白区間の理由と開始は、再構築の始まりのもの）。開いている空白区間がない場合は副作用の順序の前提が破れているので、契約違反としてログに記録し、通常の記録（`pendingInterruption`）として書く（起動時の復旧が空白区間を作る。音声は失わない） |
 
 ---
 
@@ -1286,7 +1287,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | 5 | リングバッファの順序 | 未処理の音声が残る間に 2 回あふれさせ、あふれの記録が音声の間の正しい位置に出ること。連続するあふれが 1 組になること | NFR-PRF-01 |
 | 6 | 記録列の満杯 | 記録列が満杯の間、空きがあっても受け付けずに数え続けること | NFR-PRF-01 |
 | 7 | 折り返しと通過帯域 | 48 kHz・44.1 kHz の 12 kHz 正弦波で、4 kHz の成分が −40 dB 以下。1 kHz・3 kHz の振幅が ±0.5 dB 以内。取り出しの大きさを変えても結果が同じ | TST-AUD-02 |
-| 8 | 遷移の表の網羅 | 9 つの段 × 16 種類の事象。表の 53 通りだけが許されること。`capturing`・`preparing` の `resumeDenied` が `earlyResumption` を消し、その後の窓の内側の割り込みが自動で再開しないこと。割り込みの遷移が `stopInput` より前に `recordPendingInterruption(理由, 時刻)` を指示すること。`preparing` で割り込みを受けると最初のバッファを待たずに `interrupted_draining` へ進み、遅れた時間切れ（`startFailed`）が拒否されて会議が消えないこと。再開の勧めが開始より先に届く順序（窓の内側）で、排出の後に `interrupted_resuming` へ進むこと。再開の直後に重複した勧めが届き、窓の内側で次の割り込みが来た場合に、再開を試みて失敗すれば `interrupted_waiting` へ進むこと。窓の外の古い勧め・前面への復帰（`resumeRequested`）の後の割り込みが自動で再開しないこと。再構築の遷移が `stopInput` より前に `scheduleNotice` を指示し、成功で取り消されること | TST-INT-01〜05、TST-GEN-06 |
+| 8 | 遷移の表の網羅 | 9 つの段 × 16 種類の事象。表の 53 通りだけが許されること。`capturing`・`preparing` の `resumeDenied` が `earlyResumption` を消し、その後の窓の内側の割り込みが自動で再開しないこと。割り込みの遷移（`rebuilding_draining` の `interruptionBegan` を含む）が `stopInput` より前に `recordPendingInterruption(理由, 時刻)` を指示すること。`rebuilding_draining` の割り込みが `openGap` を指示しないこと。`preparing` で割り込みを受けると最初のバッファを待たずに `interrupted_draining` へ進み、遅れた時間切れ（`startFailed`）が拒否されて会議が消えないこと。再開の勧めが開始より先に届く順序（窓の内側）で、排出の後に `interrupted_resuming` へ進むこと。再開の直後に重複した勧めが届き、窓の内側で次の割り込みが来た場合に、再開を試みて失敗すれば `interrupted_waiting` へ進むこと。窓の外の古い勧め・前面への復帰（`resumeRequested`）の後の割り込みが自動で再開しないこと。再構築の遷移が `stopInput` より前に `scheduleNotice` を指示し、成功で取り消されること | TST-INT-01〜05、TST-GEN-06 |
 | 9 | 古い世代 | 世代の合わない完了が、どの段でも拒否されること。入力の閉鎖の手続きの①の後に、閉鎖した世代のリングバッファへ書いたサンプル（印を立てる前に印を読んだ tap の書き込みを模す）が、Chunk に入らずに捨てられること | TST-GEN-05 |
 | 10 | 割り込みの開始の並び | 通知の予約が先頭、空白区間の開設が短い Chunk の確定の後にあること。排出の途中で届いた再開の要求が保留され、排出の完了で再開が始まること。保留の後に `resumeDenied` が届くと保留が取り消され、`interruptedNotResumed` が報告され、排出の完了で `restart` せずに `interrupted_waiting` へ進むこと | TST-INT-01 |
 | 11 | 再開の失敗 | 4 つの段のそれぞれで失敗させ、入力の停止・保持分の破棄・無効化が指示されること。通知の予約し直しが `cancel_notice`・`close_gap` のそれぞれで指示され、①・②（セッション・入力）の失敗では指示されないこと（§5.3） | TST-INT-02 |

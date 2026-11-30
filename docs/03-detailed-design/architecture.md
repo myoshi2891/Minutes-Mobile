@@ -1183,7 +1183,7 @@ public struct AppLogger: LogSink {
 | `-uiTestConsent` | `none`・`accepted` | 一覧にない値は起動を止める |
 | `-uiTestMicrophone` | `granted`・`denied`・`undetermined` | 同上 |
 | `-uiTestAudioInput` | `sine`・`silence`・`none` | 同上 |
-| `-uiTestSpeechEngine` | `fake`・`unavailable` | 同上 |
+| `-uiTestSpeechEngine` | `fake`・`unavailable`・`asset_missing` | 同上 |
 | `-uiTestFreeSpace` | 0 以上の整数（バイト数） | 数値でなければ起動を止める |
 
 - 引数から構成を決める処理は、`MinutesApplication` の純粋関数 `LaunchConfiguration.resolve(arguments:isDebugBuild:temporaryRoot:)` にする。戻り値は「本番の構成」「UI テストの構成（各差し替えの指定）」「不正（起動を止める）」の 3 通り。

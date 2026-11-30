@@ -568,6 +568,7 @@ STAGED_TREE=""  # --staged のとき、ステージした内容を元の相対�
 STAGED_GITLEAKS_CONFIG=""  # --staged のとき、インデックスにある .gitleaks.toml を書き出す一時ファイル
 STAGED_DOCS_TREE=""  # --staged のとき、文書の整合の検査のためにインデックス全体を書き出す一時ディレクトリ
 STAGED_SECRETS_TREE=""  # --staged のとき、秘密情報の検査のためにステージした blob をそのまま書き出す一時ディレクトリ
+STAGED_CHECKER_DIR=""  # --staged のとき、ステージした scripts/check-tracked-files.py を書き出す一時ディレクトリ
 STAGED_INDEX_TREE=""  # --staged のとき、開始時のインデックスのツリー（終了時に同じであることを確かめる）
 STAGED_HEAD=""  # --staged のとき、開始時の HEAD のコミット（HEAD がまだないなら空。終了時に同じであることを確かめる）
 STAGED_BASE=""  # --staged のとき、ステージしたファイルを選ぶ基点（開始時の HEAD。HEAD がまだないなら空のツリー）
@@ -665,6 +666,7 @@ on_exit() {
   if [ -n "$STAGED_GITLEAKS_CONFIG" ]; then remove_or_report "$STAGED_GITLEAKS_CONFIG"; fi
   if [ -n "$STAGED_DOCS_TREE" ]; then remove_or_report "$STAGED_DOCS_TREE"; fi
   if [ -n "$STAGED_SECRETS_TREE" ]; then remove_or_report "$STAGED_SECRETS_TREE"; fi
+  if [ -n "$STAGED_CHECKER_DIR" ]; then remove_or_report "$STAGED_CHECKER_DIR"; fi
   if [ -n "$STAGED_TOOLS" ]; then remove_or_report "$STAGED_TOOLS"; fi
   if [ -n "$RUN_TOOLS" ]; then remove_or_report "$RUN_TOOLS"; fi
   if [ -n "$STAGED_INDEX_COPY" ]; then remove_or_report "$STAGED_INDEX_COPY"; fi
@@ -1036,22 +1038,21 @@ step_3() {
 # --staged の手順 3 の録音データの混入の検査を、ステージした scripts/check-tracked-files.py で実行する（ステージしていない
 # 作業ツリーの変更で検査を変えない。手順 10 の verify-docs.py と同じ）。インデックスで通常の実行できるファイル（100755。
 # シンボリックリンクでない）であることを確かめてから、blob を一時ディレクトリへ書き出して実行する。検査するのは --root の
-# リポジトリのインデックスで、GIT_INDEX_FILE（部分的なコミットのフックが渡すインデックス）はそのまま引き継ぐ
+# リポジトリのインデックスで、GIT_INDEX_FILE（部分的なコミットのフックが渡すインデックス）はそのまま引き継ぐ。
+# 一時ディレクトリは STAGED_CHECKER_DIR に登録し、正常な終了・chmod などの失敗・中断のどれでも on_exit が削除する
 run_staged_tracked_files_check() {
-  local entry directory status=0
+  local entry status=0
   entry=$(git ls-files -s -- scripts/check-tracked-files.py) || fail "ステージした scripts/check-tracked-files.py の項目を取得できない"
   case $entry in
     "100755 "*) ;;
     *) fail "ステージした scripts/check-tracked-files.py が通常の実行できるファイルでない（シンボリックリンク・実行権限なし・未追跡など）" ;;
   esac
-  directory=$(mktemp -d)
-  if ! git cat-file blob :scripts/check-tracked-files.py > "$directory/check-tracked-files.py"; then
-    rm -rf -- "$directory"
+  STAGED_CHECKER_DIR=$(mktemp -d)
+  if ! git cat-file blob :scripts/check-tracked-files.py > "$STAGED_CHECKER_DIR/check-tracked-files.py"; then
     fail "ステージした scripts/check-tracked-files.py を読めない"
   fi
-  chmod 755 "$directory/check-tracked-files.py"
-  "$directory/check-tracked-files.py" --root "$ROOT" || status=$?
-  rm -rf -- "$directory"
+  chmod 755 "$STAGED_CHECKER_DIR/check-tracked-files.py"
+  "$STAGED_CHECKER_DIR/check-tracked-files.py" --root "$ROOT" || status=$?
   return "$status"
 }
 
