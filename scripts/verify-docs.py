@@ -727,8 +727,10 @@ def mask_code_spans(text: str) -> str:
             closing = next((found for found in BACKTICK_RUN.finditer(text, run.end())
                             if len(found.group(0)) == len(run.group(0))), None)
             if closing is None:
+                # 閉じない逆引用符はそのままの文字で、直前の「!」と後ろの「[」の間を隔てる（「!`[例](x.md)」は画像でない）
                 out.append(run.group(0))
                 position = run.end()
+                previous = "`"
                 continue
             out.append("".join("\n" if item == "\n" else " " for item in text[position:closing.end()]))
             position = closing.end()
@@ -1343,6 +1345,9 @@ class Checker:
             # 引用の中で閉じていない HTML のコメントの引用の深さ（なければ None）。閉じる印のある行か、引用の終わりまでが
             # HTML のブロックで、リンクとして確かめない（引用でないコメントは prose_lines が除く）
             quoted_comment: Optional[int] = None
+            # コメントを開いた行を囲む箇条書きの項目の本文の位置（項目の外なら 0）。この位置より浅い行は項目を出ており、
+            # 項目の中の HTML のブロックは終わる（HTML のブロックは怠惰な続きの行にならない）
+            quoted_comment_item = 0
             for number, line in prose_lines(text):
                 # 引用の行は、印を除いた本文で段落の続きを判定する（「> [例」「> 続き](x.md)」を 1 つの段落として読む）。
                 # 印だけの行（空の引用の行）は段落を切り、引用が深くなる（入れ子に入る）と段落を切る。浅くなる行（「>」が減る・
@@ -1363,6 +1368,10 @@ class Checker:
                     quoted_code.interrupt()
                 previous = number
                 continued = False
+                if quoted_comment is not None and quoted_comment_item:
+                    expanded = line.expandtabs(4)
+                    if len(expanded) - len(expanded.lstrip(" ")) < quoted_comment_item:
+                        quoted_comment = None
                 if quoted_comment is not None:
                     # 同じ引用の中で続く行（深さが浅くならず、間に別のブロックがない）はコメントの中。閉じる印のある行も
                     # 全体が HTML のブロックなので確かめない。引用が終われば、コメントも終わる
@@ -1390,6 +1399,8 @@ class Checker:
                 if opened_comment:
                     if depth > 0 and "-->" not in body[opened_comment.end():]:
                         quoted_comment = depth
+                        expanded = line.expandtabs(4)
+                        quoted_comment_item = code.base(len(expanded) - len(expanded.lstrip(" ")))
                     code.interrupt()
                     quoted_code.interrupt()
                     continue
