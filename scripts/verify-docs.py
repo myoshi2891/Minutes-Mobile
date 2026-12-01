@@ -1348,6 +1348,9 @@ class Checker:
             # コメントを開いた行を囲む箇条書きの項目の本文の位置（項目の外なら 0）。この位置より浅い行は項目を出ており、
             # 項目の中の HTML のブロックは終わる（HTML のブロックは怠惰な続きの行にならない）
             quoted_comment_item = 0
+            # コメントを開いた行を囲む、引用の中の箇条書きの項目の本文の位置（印を除いた本文での位置。項目の外なら 0）。
+            # 同じ深さの引用の行で、この位置より浅い本文（同じ深さの次の項目など）は項目を出ており、HTML のブロックは終わる
+            quoted_comment_inner_item = 0
             for number, line in prose_lines(text):
                 # 引用の行は、印を除いた本文で段落の続きを判定する（「> [例」「> 続き](x.md)」を 1 つの段落として読む）。
                 # 印だけの行（空の引用の行）は段落を切り、引用が深くなる（入れ子に入る）と段落を切る。浅くなる行（「>」が減る・
@@ -1371,6 +1374,11 @@ class Checker:
                 if quoted_comment is not None and quoted_comment_item:
                     expanded = line.expandtabs(4)
                     if len(expanded) - len(expanded.lstrip(" ")) < quoted_comment_item:
+                        quoted_comment = None
+                # 空の引用の行は項目を出ない（項目の中の空行）。深い引用の行は、コメントの深さでの字下げが分からないので見ない
+                if quoted_comment is not None and quoted_comment_inner_item and depth == quoted_comment and body.strip():
+                    inner = body.expandtabs(4)
+                    if len(inner) - len(inner.lstrip(" ")) < quoted_comment_inner_item:
                         quoted_comment = None
                 if quoted_comment is not None:
                     # 同じ引用の中で続く行（深さが浅くならず、間に別のブロックがない）はコメントの中。閉じる印のある行も
@@ -1401,6 +1409,8 @@ class Checker:
                         quoted_comment = depth
                         expanded = line.expandtabs(4)
                         quoted_comment_item = code.base(len(expanded) - len(expanded.lstrip(" ")))
+                        inner = body.expandtabs(4)
+                        quoted_comment_inner_item = quoted_code.base(len(inner) - len(inner.lstrip(" ")))
                     code.interrupt()
                     quoted_code.interrupt()
                     continue
