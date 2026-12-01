@@ -58,7 +58,7 @@
 | 作業単位 2 の前の PR は全手順の合格を得られない | 作業単位 2 の前の PR の統合（PR ごとに、手順 0〜10 の結果・失敗の記録とオーナーの承認が要る） | 作業単位 2 の作業・手元での確認（`--steps 0,2,3,5,6,10`）。作業単位 2 を済ませれば解消する | [基本設計 dev-environment.md](docs/02-basic-design/dev-environment.md) §6.2 の「初期導入の手順」 |
 | NFR-PWR-02 の例外（止める手段のない文字起こしの実行の残り）のオーナーの確認 | 文字起こしの実装と、その前の詳細設計 transcription.md の再確認（§1 の 9） | 作業単位 2・録音・保存の作業 | [基本設計 transcription.md](docs/02-basic-design/transcription.md) §14 |
 | OQ-06 は持ち越し | P2 の基本設計 | MVP の全作業 | [基本設計 README](docs/02-basic-design/README.md) §3 |
-| 試験の候補（TST・詳細設計に定義のないもの）の採否: 実機 28 件・結合 13 件・E2E 13 件・セキュリティの確認 1 件（検査に足すもの 1 件。ほかの 3 件は 2026-11-17 に採用して検査に入れ、SCI-PLT-25・SCI-PRV-16 は 2026-12-01 に採用して UI テストの一覧と実機の試験 TST-DEV-13 に足した） | 候補を TST と詳細設計の一覧に足す作業 | 定義済みの試験と、実装の全作業 | [device-test-design.md](docs/04-test-records/device-test-design.md) §7、[integration-test-items.md](docs/04-test-records/integration-test-items.md) §6、[e2e-test-items.md](docs/04-test-records/e2e-test-items.md) §6、[security-check-items.md](docs/04-test-records/security-check-items.md) §7 |
+| 試験の候補（TST・詳細設計に定義のないもの）の採否: 実機 28 件・結合 13 件・E2E 14 件・セキュリティの確認 1 件（検査に足すもの 1 件。ほかの 3 件は 2026-11-17 に採用して検査に入れ、SCI-PLT-25・SCI-PRV-16 は 2026-12-01 に採用して UI テストの一覧と実機の試験 TST-DEV-13 に足した） | 候補を TST と詳細設計の一覧に足す作業 | 定義済みの試験と、実装の全作業 | [device-test-design.md](docs/04-test-records/device-test-design.md) §7、[integration-test-items.md](docs/04-test-records/integration-test-items.md) §6、[e2e-test-items.md](docs/04-test-records/e2e-test-items.md) §6、[security-check-items.md](docs/04-test-records/security-check-items.md) §7 |
 
 ## 4. 記録
 
