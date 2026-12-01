@@ -186,10 +186,10 @@ gitleaks    8.30.1 x86_64 gitleaks/gitleaks        v8.30.1 gitleaks_8.30.1_darwi
 | 順 | 検査 | 実行するもの | 検査の自己試験 | 現在の結果（2026-11-16） |
 | --- | --- | --- | --- | --- |
 | 0 | 開発ツールの版 | `setup-tools.sh --verify` | `test-checks.py versions` | 通過（1 秒） |
-| 1 | 整形 | `swiftformat --lint`（書き換えない） | — | **失敗**: テンプレートの `ContentView.swift` の import の並び順（`sortImports`） |
+| 1 | 整形 | `swiftformat --lint`（書き換えない） | — | 通過（2026-12-01。テンプレートの `ContentView.swift` の import の並び順（`sortImports`）を `swiftformat .` で直した） |
 | 2 | 静的解析 | `swiftlint lint`（警告もエラー） | `test-lint-rules.py` | 通過（3 秒） |
 | 3 | 秘密情報と、録音データの混入 | `gitleaks-history.sh`（`gitleaks git` で全履歴。検出した値は伏せる）と `check-tracked-files.py`（§7.1） | `test-checks.py gitleaks tracked` | 通過（54 秒。415 コミット。2026-11-27） |
-| 4 | プロジェクト設定とプライバシーマニフェスト | `check-project-settings.py` | `test-checks.py settings` | **失敗**: 違反 8 件（§12 の変更と、§14.1 のマニフェストの作成で解消する。2026-11-27） |
+| 4 | プロジェクト設定とプライバシーマニフェスト | `check-project-settings.py` | `test-checks.py settings` | 通過（2026-12-01。違反 8 件を §12.1 の変更と §14.1 のマニフェストの作成で解消した。Bundle Identifier の警告は残る） |
 | 5 | 依存 | `check-dependencies.py` | `test-checks.py dependencies` | 通過（1 秒） |
 | 6 | ビルド | `xcodebuild build`（機種を特定しないシミュレータ向け） | — | 通過（15 秒） |
 | 7 | 単体・結合テスト | `swift test`（Package）と `xcodebuild test`（UI テストを除く） | — | **失敗**: Package とテストターゲットがない |
@@ -1745,6 +1745,8 @@ UI テストは、録音・音声認識・空き容量・保存ルートを差�
 | ファイルの日時（`NSPrivacyAccessedAPICategoryFileTimestamp`） | `C617.1` | アプリのコンテナ内のファイルの日時・大きさなどのメタデータを読む | 自分のファイルの確認 |
 | ディスクの空き容量（`NSPrivacyAccessedAPICategoryDiskSpace`） | `E174.1` | 書き込めるだけの空きがあるかを確かめる。空き容量に応じた動作が利用者に見える | 空き容量の 3 段階の縮退 |
 | `UserDefaults`（`NSPrivacyAccessedAPICategoryUserDefaults`） | `CA92.1` | アプリ自身だけが読み書きする情報 | アプリの設定 |
+
+<!-- file: MinutesMobile/PrivacyInfo.xcprivacy -->
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
