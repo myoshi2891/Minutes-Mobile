@@ -913,6 +913,10 @@ public enum SealDecision: Equatable, Sendable {
     private var sealing: Set<ChunkKey> = []
     private var sealWaiters: [ChunkKey: [CheckedContinuation<Void, Never>]] = [:]
 
+    /// 削除中の会議（メモリ上の削除中の印。§10 の手順 0 で付ける）。会議ごとの発行済みの I/O の一覧（基本設計 §9）は
+    /// beginIssuedIO・endIssuedIO で出し入れし、§10 の手順 1 は一覧が空になるまで待つ
+    private var deletingMeetings: Set<MeetingID> = []
+
     /// retainingUnsavedRecord: 起動時の書きかけの救済（§9）では true。どの分岐でも同じ連番の未保存の記録を消さない
     /// （照合の f が、救済した範囲を元の範囲と比べてから消す）。下の register(_:conflict:existing:) もこの値を
     /// ChunkTable.register へ渡す。
@@ -929,18 +933,27 @@ public enum SealDecision: Equatable, Sendable {
         }
         sealing.insert(key)
         defer { endSealing(key) }
+        // 確定の全体（最初のファイル操作から登録・後始末まで）を、会議の発行済みの I/O の一覧に 1 件として載せる。
+        // 削除（§10 の手順 1）はこの 1 件が外れるまで手順 2 へ進まないので、確定の途中のファイル操作と削除の消去が重ならない
+        let issued = beginIssuedIO(meeting)
+        defer { endIssuedIO(issued) }
+        try rejectIfDeleting(meeting)
         cadence.reset()
         let part = layout.partFile(meeting, chunk.sequence)
         let published = layout.chunk(meeting, chunk.sequence)
         let incoming = try await work.completePart(part, samples: chunk.samples)
+        // await の間に削除が始まりうる。戻るたびに、次のファイル操作・登録を始める前に削除中の印を確かめ直す（以下同じ）
+        try rejectIfDeleting(meeting)
         var row = ChunkRow(
             meeting: meeting, sequence: chunk.sequence, startSample: chunk.startSample,
             sampleCount: chunk.samples.count, byteCount: Int64(WAVHeader.byteCount + chunk.samples.count * 2),
             digest: incoming, voice: voice, fileState: .present,
         )
         let record = try await work.readRecord(layout, meeting, chunk.sequence)
+        try rejectIfDeleting(meeting)
         // 正式名の WAV の有無を、記録の状態によらず先に確かめる（読めない記録でも、既存の WAV を置き換えない）
         let existingChunk = try await work.digestIfExists(published)
+        try rejectIfDeleting(meeting)
         // ここから actor の中: DB の行を読んで判定する（同じ連番の確定は重ならないので、判定と rename の間に割り込まない）
         let decision = try SealDecision.decide(
             incoming: incoming, record: record, existingChunk: existingChunk, hasRow: hasRow(row),
@@ -953,16 +966,20 @@ public enum SealDecision: Equatable, Sendable {
         case let .publish(writeHashRecord):
             if writeHashRecord {
                 try await work.publishRecord(layout, row, digest: incoming)
+                try rejectIfDeleting(meeting)
             }
             try await work.publish(part, as: published)
+            try rejectIfDeleting(meeting)
             return try register(row, conflict: startConflict ? .recordMismatch : nil, existing: startConflict ? record.digest : nil)
         case .publishAsMismatch:
             try await work.publish(part, as: published)
+            try rejectIfDeleting(meeting)
             row.fileState = .hashMismatch
             return try register(row, conflict: .recordMismatch, existing: record.digest)
         case .publishAsUnverifiable:
             // 読めない記録は書き換えない。正式名の WAV はないので公開し、照合できないものとして invalid にする
             try await work.publish(part, as: published)
+            try rejectIfDeleting(meeting)
             row.fileState = .invalid
             return try register(row, conflict: .recordUnreadable, existing: nil)
         case let .discardDuplicateUnverifiable(registerExisting):
@@ -999,6 +1016,13 @@ public enum SealDecision: Equatable, Sendable {
         case .quarantineConflict:
             return try await quarantine(part, row: row, incoming: incoming, existing: existingChunk, kind: .differentContent)
         }
+    }
+
+    /// 削除中の印（基本設計 §9。§10 の手順 0 で付け、削除を中止したら外す）があれば、ファイルと DB に触れずに失敗として返す。
+    /// seal は冒頭と、actor の外の I/O（await）から戻るたびに呼ぶ。印を確かめてから次の操作を始めるまでの間に await を挟まない
+    /// （actor の中では削除の開始と交互に進まないので、確かめた後に始めた操作は削除の開始より前に始まったものになる）
+    private func rejectIfDeleting(_ meeting: MeetingID) throws(StorageFailure) {
+        if deletingMeetings.contains(meeting) { throw StorageFailure.rejectedForDeletion }
     }
 
     /// 確定中の印を外し、同じ連番の確定を待っているものを再開する（成功・失敗のどちらでも呼ぶ）
@@ -1187,7 +1211,7 @@ Chunk の登録（1 取引）:
 - 照合は、ヘッダと PCM を連結した**ファイルの全体**で行う。PCM だけでは照合しない（ヘッダの書き損じを見逃さないため）。
 - **actor の外の I/O:** `seal` は、手順 1〜3 と手順 5・6 のファイル操作（書き込み・`F_FULLFSYNC`・読み直し・rename・ディレクトリの同期）と、手順 4 のファイルの読み取りを `ChunkFileWork` の `@concurrent` の関数で actor の外で行う。I/O が止まっても、その `await` の間に actor はほかのメッセージ（`appendPart`・`recordUnsaved`・空白区間と割り込みの記録の永続化・書き出しのスナップショット・確定の評価）を処理する。手順 4 の判定（DB の行を読む）・手順 7 の登録・メモリ上の状態の更新は、I/O から戻った後に actor の中で行う（`appendPart` は、取り出しのたびの小さな追記で、従来どおり actor の中で行う）。
 - **重なった確定:** `await` で actor が再入するので、同じ（会議・連番）の確定は確定中の印（`sealing`）で重ねない。後から来た確定は、前の確定の完了（成功・失敗）を待ってから、手順 1 から判定をやり直す（同じ Chunk を何度確定しても結果は 1 つ。前の確定が登録を済ませていれば「行あり」の分岐になる）。これで、同じ連番について手順 4 の判定と手順 6 の rename の間に別の確定が割り込まない。違う連番の確定は、別のファイルと別の行を使うので並んで進んでよい（DB の取引は actor の中で 1 つずつ行う）。それでも rename が `already_exists` で失敗した場合（アプリの外からファイルが置かれたなど）は、最後の防御として失敗を返し、再試行で手順 4 からやり直す。
-- **確定中の Chunk の見え方:** 手順 7 の登録が済むまで、確定中の Chunk は保存済みに現れない。書き出しのスナップショット（[export.md](export.md) §3.4）と Barrier（§6）では、録音パイプラインがメモリに保持している未登録の Chunk（`inFlight`）として扱う（保存済みと未保存の両方には現れない）。確定中の Chunk の I/O は、削除（§10 の手順 1）が上限まで完了を待つ「発行済みの永続化の I/O」に含める。I/O から戻った後の判定・登録（actor の中）の前にも削除中の印を確かめ、印があれば DB とファイルに触れずに失敗として返す（`await` の間に削除が始まりうるため）。
+- **確定中の Chunk の見え方:** 手順 7 の登録が済むまで、確定中の Chunk は保存済みに現れない。書き出しのスナップショット（[export.md](export.md) §3.4）と Barrier（§6）では、録音パイプラインがメモリに保持している未登録の Chunk（`inFlight`）として扱う（保存済みと未保存の両方には現れない）。確定中の Chunk の I/O は、削除（§10 の手順 1）が上限まで完了を待つ「発行済みの永続化の I/O」に含める。**確定の全体**（最初のファイル操作から登録・後始末まで）を一覧の 1 件として載せ、`seal` が戻るまで外さない（個々の I/O が戻っても外さない。削除が手順 2 へ進んだ後に、同じ確定の次のファイル操作が始まらないため）。冒頭と、actor の外の I/O（`await`）から戻るたびに、次のファイル操作（ハッシュの記録・正式名への rename・`.part` の削除・隔離）・判定・登録の前に削除中の印を確かめ（`rejectIfDeleting`）、印があれば DB とファイルに触れずに失敗として返す（`await` の間に削除が始まりうるため）。
 - `ChunkTable.registerOrMarkInvalid` は、1 取引で、行がなければ `invalid` で登録し（総サンプル数・未保存の記録の扱いは `register` と同じ）、行があれば `file_state` を `invalid` に更新する。
 - 失敗した Chunk は、`RecordingService` がメモリに保持し、`recordUnsaved` で未保存の記録を残す（§7）。
 - ログは、成功で `chunk_sealed`、失敗で `chunk_write_failed`（連番・種類・段・コード）、競合で `chunk_conflict` を出す（[architecture.md](architecture.md) §9.2）。
@@ -1917,7 +1941,7 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | 空き容量の値が、実際の書き込みの可否と一致する | OS の推定値である | 書き込みの失敗の捕捉を最後の防衛線にする |
 | `PRAGMA quick_check` で、壊れた DB を検出できる範囲 | 全ページの検査ではない | 壊れた DB の試験（§12.1 の 18）。読み書きの途中で `database_corrupt` が返った場合も、次の起動で退避する |
 | 保護データを読めない状態でアプリが起動される経路があるか | 分からない（録音・継続処理タスクは前面から始める設計） | TST-DEV-03。経路がなくても、退避しない規則（§3.5）は残す |
-| 2026-11-27〜12-01 に変えた・足したコード片（12-01 に変えた §4.4 の `seal`（`async`・確定中の印・`ChunkFileWork` の `@concurrent` の関数で actor の外の I/O）・`quarantine`・`ChunkFileWork`、§3.1 の `UnsavedChunkRecord`・`GapRecord.endIsArrivalBound`（11-30）、§4.4 の `ExistingHashRecord`・`SealDecision`・`seal`・`ChunkTable.removeUnsavedRecord`、§8 の `ProtectionCoordinating`、§9 の `UnsavedReconcile`）がビルドできる | ビルドしていない（§12.3 の確認は、それより前の版のもの） | 保存の実装の最初にビルドとテストで確かめ、本書を直す |
+| 2026-11-27〜12-01 に変えた・足したコード片（12-01 に変えた §4.4 の `seal`（`async`・確定中の印・`ChunkFileWork` の `@concurrent` の関数で actor の外の I/O・発行済みの I/O の一覧への登録と `await` の後の削除中の確認。`rejectIfDeleting` が返す `StorageFailure.rejectedForDeletion` の種類と段は未定で、実装の作業で architecture.md §8 の `StorageFailureKind` と合わせて決める）・`quarantine`・`ChunkFileWork`、§3.1 の `UnsavedChunkRecord`・`GapRecord.endIsArrivalBound`（11-30）、§4.4 の `ExistingHashRecord`・`SealDecision`・`seal`・`ChunkTable.removeUnsavedRecord`、§8 の `ProtectionCoordinating`、§9 の `UnsavedReconcile`）がビルドできる | ビルドしていない（§12.3 の確認は、それより前の版のもの） | 保存の実装の最初にビルドとテストで確かめ、本書を直す |
 | `MeetingRecordStoring` などの protocol のシグネチャ | `ChunkStoring` だけをビルドして確かめた | 保存の実装で確定し、本書に追記する |
 | 120 分の会議の Barrier（約 220 MiB の読み直し）にかかる時間 | 測っていない | 保存の実装（計測値）。進み具合を表示する |
 
