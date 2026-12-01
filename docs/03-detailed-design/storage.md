@@ -1043,11 +1043,15 @@ public enum SealDecision: Equatable, Sendable {
             throw StorageFailure(kind: .invalidPath, stage: .rename)
         }
         // 同じ内容の競合の版をすでに隔離していれば、新しい方を破棄する
-        if await work.exists(destination) {
+        let alreadyQuarantined = await work.exists(destination)
+        // 有無の確認の await の間に削除が始まりうる。.part の削除・隔離の rename を始める前に確かめ直す
+        try rejectIfDeleting(row.meeting)
+        if alreadyQuarantined {
             try await work.remove(part)
         } else {
             try await work.publish(part, as: destination)
         }
+        try rejectIfDeleting(row.meeting)
         let now = Timestamp(clock.now())
         try ChunkTable.recordConflict(row, kind: kind, existing: existing, at: now, in: connection)
         return .conflictQuarantined
