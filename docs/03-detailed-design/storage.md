@@ -482,6 +482,7 @@ public struct MeetingDocument: Equatable, Sendable, Codable {
 | 経路 | 種別・sample rate・チャンネル数・理由だけ。機器の名前は持たない（[recording.md](recording.md) §8） |
 | 未保存の記録 | 元の範囲（`original`）は書き換えない。救済済みのサンプル数（`salvagedCount`）を並べて持つ（§9） |
 | 文字起こし | 現在の版・現在の実行番号・失敗区間の再試行の実行番号（[transcription.md](transcription.md) §7） |
+| 割り込みの記録 | `pendingInterruption` は 1 件だけ持つ。保存の actor は、`recordPendingInterruption` の依頼を届いた順に処理し、後の依頼で置き換える。録音パイプラインは依頼を 1 本の順序つきの経路で渡す（1 つの消費側が順に `await` する。依頼ごとに独立した `Task` を作らない）ので、届いた順は依頼した順である（[recording.md](recording.md) §5.4 の「書く時点」と同じ規則） |
 | 書き方 | 欄の順序を固定して符号化し（`PersistedJSON.encode`）、世代ごとの一時ファイル（`meeting.json.g{世代 10 桁}.tmp`）に書いて媒体まで同期してから、公開の文脈が世代の順序を確かめて rename で置き換える（§5.1 の「`meeting.json` の世代」。`FileSystem.replaceAtomically` は使わない。§4.1） |
 | 読み方 | `PersistedJSON.decode` の後に `validated()` を呼ぶ。欄ごとの型（会議 ID・連番・状態・日時・範囲）は復号の時点で検証し、`validated()` が欄をまたぐ整合（形式の版、タイトルの長さと制御文字、空白区間の位置が総サンプル数の中にあること、番号の重複）を見る |
 | 検証に通らない | `PersistedDataError` を返す。会議は「読めない会議」として一覧に出し、ファイルは削除も上書きもしない（TST-RCV-04。[architecture.md](architecture.md) §8.2 の `unreadable_meeting`） |
