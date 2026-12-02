@@ -1404,7 +1404,7 @@ let package = Package(
 | `MinutesMobileUITests`（XCUITest） | 作業単位 2 | `MinutesMobileUITests/.swiftlint.yml` |
 | `MinutesMobileWidgets`（Live Activity） | ui の実装時 | — |
 
-- Package の 5 つのテストターゲットは、Mac 上の `swift test` に加えて、Package の中で Package のスキーム（`MinutesKit`）を使う `xcodebuild test` でシミュレータでも実行する（BD-DEV-04。手順 7）。アプリの共有のスキームから Package のテストターゲットを参照すると、`xcodebuild` が「スキームのメンバーでない」として実行しないことを 2026-12-02 に確かめた（Xcode 27.2。`ReferencedContainer = "container:Packages/MinutesKit"` の参照をテストとビルドの両方の項目に入れても同じ）ので、アプリのスキームには入れない。
+- Package の 5 つのテストターゲットは、Mac 上の `swift test` に加えて、Package の中で Package のスキーム（`MinutesKit-Package`。テストを含むのはこのスキームだけ。下の 4 つ目の項目）を使う `xcodebuild test` でシミュレータでも実行する（BD-DEV-04。手順 7）。アプリの共有のスキームから Package のテストターゲットを参照すると、`xcodebuild` が「スキームのメンバーでない」として実行しないことを 2026-12-02 に確かめた（Xcode 27.2。`ReferencedContainer = "container:Packages/MinutesKit"` の参照をテストとビルドの両方の項目に入れても同じ）ので、アプリのスキームには入れない。
 - アプリのスキームは共有のスキーム（`MinutesMobile.xcodeproj/xcshareddata/xcschemes/MinutesMobile.xcscheme`）として置く。自動生成のスキームはテストの項目を持たず、`xcodebuild test` が「テストの動作が構成されていない」で失敗するため（2026-12-02 に確認）。テストの項目は `MinutesMobileTests` と `MinutesMobileUITests` で、ターゲットは `project.xcproj` の `id` で参照する。
 - テストが 0 件のターゲット（アプリ側の 2 つ。最初のテストは ui の実装で書く）でも `xcodebuild test` は終了コード 0 で終わることを 2026-12-02 に確かめた。
 - Package の中のスキームは、製品が 2 つ（`MinutesKit`・`MinutesTestSupport`）あるので製品ごとのスキームと `MinutesKit-Package` ができ、テストを含むのは `MinutesKit-Package` だけである（製品名のスキームでは「テストの動作が構成されていない」で失敗する。2026-12-02 に確認）。
