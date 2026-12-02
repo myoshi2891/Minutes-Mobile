@@ -1665,7 +1665,7 @@ let package = Package(
 
 ## 12. プロジェクト設定の変更（作業単位 2 で実施）
 
-満たす要件: NFR-MNT-01、SEC-NET-05、SEC-DAT-04、SEC-PRV-01 ／ 制約: CON-01〜04・09 ／ 決定: BD-DEV-06
+満たす要件: NFR-MNT-01、FR-REC-05、NFR-PWR-03、SEC-NET-05、SEC-DAT-04、SEC-PRV-01 ／ 制約: CON-01〜04・09 ／ 決定: BD-DEV-06
 
 設定の名前と値は、Xcode 27.2 の定義ファイル（`Swift.xcspec` など）で確かめた。
 
@@ -1680,6 +1680,7 @@ let package = Package(
 | `INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone` | 縦と横 | `UIInterfaceOrientationPortrait` | BD-UI-10 |
 | `INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad` | 全方向 | 削除 | BD-UI-10 |
 | `INFOPLIST_KEY_NSMicrophoneUsageDescription` | なし | 基本設計 §3.2 の文言 | SEC-PRV-01 |
+| `INFOPLIST_FILE` | なし | `Config/MinutesMobile-Info.plist`（§12.2） | FR-REC-05、NFR-PWR-03 |
 | `PRODUCT_BUNDLE_IDENTIFIER` | 仮の値 | オーナーが決めた値 | CON-09、BD-DEV-06 |
 
 - `SWIFT_DEFAULT_ACTOR_ISOLATION`（`MainActor`）と `SWIFT_APPROACHABLE_CONCURRENCY` はそのままにする（基本設計 §3.1）。
@@ -1695,6 +1696,30 @@ let package = Package(
 | `UIBackgroundModes` | `audio` と `processing`（`processing` は継続処理タスクのため。[transcription.md](transcription.md) §9。足りるかは TST-DEV-11 で確かめる） | FR-REC-05、NFR-PWR-03 |
 | `BGTaskSchedulerPermittedIdentifiers` | `$(PRODUCT_BUNDLE_IDENTIFIER).transcription.*`（[transcription.md](transcription.md) §9 で確定） | NFR-PWR-03 |
 | `NSSupportsLiveActivities` | 真（Live Activity のターゲットを足すときに設定する。[ui.md](ui.md) §8） | NFR-UX-03 |
+
+- **置き場所は `Config/MinutesMobile-Info.plist`**（2026-12-02 に作成）。`MinutesMobile/` は同期フォルダ（`project.xcproj` の `"kind": "folder"`）で、中のファイルはリソースとしても取り込まれ、ビルドが作る Info.plist と衝突しうる。例外の指定で避けずに、フォルダの外に置いて `INFOPLIST_FILE` で参照する（相対パスは `.xcodeproj` のあるディレクトリから。§8.1 の検査もこの形で解決する）。
+- `GENERATE_INFOPLIST_FILE` は `YES` のままにする。ビルドは `INFOPLIST_KEY_…` の値とこのファイルを合わせて 1 つの Info.plist を作る。2026-12-02 に `xcodebuild`（iOS Simulator・Debug）の成果物の Info.plist を `plutil -p` で読み、`UIBackgroundModes`（`audio`・`processing`）・`BGTaskSchedulerPermittedIdentifiers`（Bundle Identifier を展開した値）と、ビルド設定の `NSMicrophoneUsageDescription`・縦の向きが両方入ること、バンドルに Info.plist が 1 つだけであることを確かめた。
+- 設定の検査（手順 4）は使ってよい値だけを確かめ、`audio` の有無は確かめない。値を変えたら、同じ手順で成果物の Info.plist を確かめる。
+
+<!-- file: Config/MinutesMobile-Info.plist -->
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>audio</string>
+        <string>processing</string>
+    </array>
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>$(PRODUCT_BUNDLE_IDENTIFIER).transcription.*</string>
+    </array>
+</dict>
+</plist>
+```
 
 ### 12.3 変更の後に通るようになる検査
 
