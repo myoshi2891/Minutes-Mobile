@@ -88,6 +88,8 @@ flowchart TB
 
 [dev-environment.md](dev-environment.md) §11.1 の内容を、次のとおり確定する（作業単位 2 でこの内容のファイルを作る）。Swift 6.4.2 でビルドとテストが通ることを確かめた。
 
+<!-- file: Packages/MinutesKit/Package.swift -->
+
 ```swift
 // swift-tools-version: 6.4
 import PackageDescription
@@ -106,7 +108,7 @@ let package = Package(
             targets: [
                 "MinutesDomain", "MinutesApplication", "MinutesStorage",
                 "MinutesAudio", "MinutesTranscription", "MinutesSystem",
-            ]
+            ],
         ),
         .library(name: "MinutesTestSupport", targets: ["MinutesTestSupport"]),
     ],
@@ -121,30 +123,30 @@ let package = Package(
         .testTarget(
             name: "MinutesDomainTests",
             dependencies: ["MinutesDomain", "MinutesTestSupport"],
-            swiftSettings: strict
+            swiftSettings: strict,
         ),
         .testTarget(
             name: "MinutesApplicationTests",
             dependencies: ["MinutesApplication", "MinutesTestSupport"],
-            swiftSettings: strict
+            swiftSettings: strict,
         ),
         .testTarget(
             name: "MinutesStorageTests",
             dependencies: ["MinutesStorage", "MinutesTestSupport"],
-            swiftSettings: strict
+            swiftSettings: strict,
         ),
         .testTarget(
             name: "MinutesAudioTests",
             dependencies: ["MinutesAudio", "MinutesTestSupport"],
-            swiftSettings: strict
+            swiftSettings: strict,
         ),
         .testTarget(
             name: "MinutesTranscriptionTests",
             dependencies: ["MinutesTranscription", "MinutesTestSupport"],
-            swiftSettings: strict
+            swiftSettings: strict,
         ),
     ],
-    swiftLanguageModes: [.v6]
+    swiftLanguageModes: [.v6],
 )
 ```
 
@@ -1269,6 +1271,7 @@ struct MeetingStateMachineTests {
 | テストの名前 | SwiftFormat の `swiftTestingTestCaseNames` は、`@Test("表示名") func name()` を、表示名をそのまま関数名にした形（バッククォートで囲んだ名前）へ書き換える。書き換えた後の名前が日本語で始まると、SwiftLint の `identifier_name` が失敗する | `.swiftformat` に `--disable swiftTestingTestCaseNames` を足し、§11.1 の表示名の形に固定する |
 
 - 直すときは、[dev-environment.md](dev-environment.md) §6・§7 の本文とコード片、`tools/lint-fixtures/` の試験を同じ作業で直し、`scripts/test-lint-rules.py` と `scripts/test-checks.py` を通す。検査を弱める変更ではなく、2 つの道具の向きを揃える変更である。
+- **2 つとも解消した（2026-12-02。作業単位 2）。** `.swiftlint.yml` に `trailing_comma` の `mandatory_comma: true`、`.swiftformat` に `--disable swiftTestingTestCaseNames` を足した。`tools/lint-fixtures/trailing_comma/` に違反例と正常例を置き、`scripts/test-lint-rules.py` の `CONFIGURED_RULES`（既定から設定を変えた組み込みの規則。テストコードでも外さない）で試験する。`mandatory_comma` を外すと規則の試験が失敗することを確かめた。
 - 直すまでの間、Swift のテストコードは追加しない（最初のテストを書く前に直す）。
 - このほかに、SwiftLint の既定の規則で次が失敗することを確かめた。規則は変えず、コードの側で守る: 識別子は 3 文字以上（`ui`・`id`・`db` は不可）、タプルは 2 要素まで、1 行は 120 文字まで。
 
@@ -1368,7 +1371,7 @@ struct MeetingStateMachineTests {
 
 満たす要件: TST-GEN-03 ／ 決定: UD-06
 
-状態はすべて「未実装」である（実装の作業で、テスト名と状態を書き換える）。
+状態は、実装したものを除いて「未実装」である（実装の作業で、テスト名と状態を書き換える）。
 
 | 要件 | テスト（Suite / 表示名の先頭） | 置き場所 | 状態 |
 | --- | --- | --- | --- |
@@ -1376,7 +1379,7 @@ struct MeetingStateMachineTests {
 | FR-INT-05、TST-INT-07 | 会議の状態遷移 / TST-INT-07 停止の遷移は停止理由の記録を指示する | MinutesDomainTests | 未実装 |
 | FR-REC-04、INV-08、TST-AUD-06 | 時間軸 / TST-AUD-06 空白の直前で終わる区間には… | MinutesDomainTests | 未実装 |
 | FR-REC-06 | 時間軸 / FR-REC-06 経過時間は累積サンプル数と… | MinutesDomainTests | 未実装 |
-| SEC-INP-01、TST-SEC-06 | ID と検証 / TST-SEC-06 UUID の形式でない文字列は… | MinutesDomainTests | 未実装 |
+| SEC-INP-01、TST-SEC-06 | ID と検証 / TST-SEC-06 UUID の形式でない文字列は拒否される（SEC-INP-01）、TST-SEC-06 小文字の UUID は受け付け、同じ表記に戻る（SEC-INP-01） | MinutesDomainTests（`MeetingIDTests`） | 通過（2026-12-02。Mac の `swift test` とシミュレータ。実装は `init?(validating:)` と `description` だけ。`init(_:)` は使うテストを書くとき、`Codable` は §13.1 の 3 で足す） |
 | SEC-INP-03、TST-RCV-04 | ID と検証 / TST-RCV-04 範囲外の連番を含む永続データは… | MinutesDomainTests | 未実装 |
 | SEC-LOG-02・03、TST-SEC-07 | ログ / TST-SEC-07 欄は閉じた列挙型と数値だけから… | MinutesDomainTests | 未実装 |
 | SEC-LOG-04 | エラー / SEC-LOG-04 エラーの値は文字列・パス・日時を持たない | MinutesDomainTests | 未実装 |
@@ -1428,7 +1431,7 @@ struct MeetingStateMachineTests {
 | 型付きの `throws` を protocol の要件に使った場合の、差し替えの書きやすさ | `FreeSpaceProviding` の 1 つでだけ確かめた | 共通基盤の実装。書きにくければ `Result` を返す形に改める |
 | Mac 上の `swift test` と、シミュレータ・実機で結果が一致する | Mac でだけ実行した | 作業単位 2（シミュレータでの実行）、各実機試験 |
 | 2026-11-27・28 に変えたコード片（§7.2 の `RecordingPipelineSkeleton` の `deinit`、§8.1 の `RecordingStartFailure`・`RecordingIssue`、§8.2 の写像）がビルドできる | ビルドしていない | 共通基盤の実装 |
-| §11.2 の直し方で、2 つの検査が両立する | 直した設定では確かめていない（SwiftFormat の側は、規則を無効にして整形できることだけを確かめた） | 作業単位 2 の最初 |
+| §11.2 の直し方で、2 つの検査が両立する | 確かめた（2026-12-02）。直した設定で `MeetingIDTests` と Package.swift が整形・静的解析の両方を通る。SwiftFormat は関数呼び出しの複数行の引数にも末尾カンマを付ける（SwiftLint の `trailing_comma` はコレクションだけが対象で、矛盾しない） | — |
 
 ---
 
