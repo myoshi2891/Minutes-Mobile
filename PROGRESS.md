@@ -25,8 +25,8 @@
 | --- | --- | --- | --- | --- |
 | 1 | 作業単位 1: 検査基盤（`scripts/`・静的解析の規則・フックのファイル） | 実装 | [dev-environment.md](docs/03-detailed-design/dev-environment.md) §1〜§10 | 完了（2026-11-16） |
 | 2 | 詳細設計の残り 6 文書（`architecture`・`recording`・`storage`・`transcription`・`ui`・`export`） | 設計 | [詳細設計 README](docs/03-detailed-design/README.md) §1 | 完了（2026-11-17。初版・実装前） |
-| 3 | 作業単位 2: プロジェクト設定（`project.xcproj` の変更・`Packages/MinutesKit`・テストターゲット・プライバシーマニフェスト・フックの有効化） | 実装 | [dev-environment.md](docs/03-detailed-design/dev-environment.md) §11〜§14 | **次** |
-| 4 | 共通基盤の実装（注入点の protocol・時計・一時ディレクトリなど） | 再確認・実装 | [architecture.md](docs/03-detailed-design/architecture.md) | 未着手 |
+| 3 | 作業単位 2: プロジェクト設定（`project.xcproj` の変更・`Packages/MinutesKit`・テストターゲット・プライバシーマニフェスト・フックの有効化） | 実装 | [dev-environment.md](docs/03-detailed-design/dev-environment.md) §11〜§14 | 完了（2026-12-02。最初のテスト TST-SEC-06 の `MeetingID` の部分まで） |
+| 4 | 共通基盤の実装（注入点の protocol・時計・一時ディレクトリなど） | 再確認・実装 | [architecture.md](docs/03-detailed-design/architecture.md) | **次**（§13.1 の 1 は作業単位 2 で済み） |
 | 5 | 録音の実装（WAV・リサンプラ・Chunk 分割・割り込みの状態遷移） | 再確認・実装 | [recording.md](docs/03-detailed-design/recording.md) | 未着手 |
 | 6 | 保存の実装（ファイル配置・SQLite・Chunk の保存・空き容量） | 再確認・実装 | [storage.md](docs/03-detailed-design/storage.md) | 未着手 |
 | 7 | 確定の実装 | 再確認・実装 | [storage.md](docs/03-detailed-design/storage.md) | 未着手 |
@@ -42,24 +42,26 @@
 
 **この節は空にしない。** 作業を終えたら、次に手を付ける 1 手を具体的に（ファイル・節・コマンドの単位で）書き換えてからコミットする。止まっているなら、何を待っているかと、その間にできる作業を書く。
 
-- **次の 1 手**: [dev-environment.md](docs/03-detailed-design/dev-environment.md) §11.1 の `Packages/MinutesKit/Package.swift` と 7 つのターゲット・5 つのテストターゲットの空の置き場所を作り、`swift test --package-path Packages/MinutesKit` が通ることを確かめる。続けて JSON 形式の `project.xcproj` でのローカル Package の参照と、テストターゲット（`MinutesMobileTests`・`MinutesMobileUITests`。§11.2）の書き方を、Xcode 27.2 で新規に作ったプロジェクトの出力などで先に確かめてから追加する
-- **その後**: `scripts/check.sh` の全手順（7〜9 を含む）が通る → `scripts/setup.sh --hooks` でフックを有効にする
+- **次の 1 手**: 順 4（共通基盤）の着手前に [architecture.md](docs/03-detailed-design/architecture.md) 全体を UD-10 で再確認する（詳細設計 README §2 の 3 点。前の単位で確定した `MeetingID`・`Packages/MinutesKit` の構成・§11.2 の解消と合っているか）。その後、§13.1 の 2（連番の検証 `ChunkSequence`。−1・1,000,000 を拒否、7 が `000007`。TST-SEC-06）のテストを `Packages/MinutesKit/Tests/MinutesDomainTests/` に書いて Red を確かめる（スキル `tdd-implement`）
+- **その後**: §13.1 の 3（`PersistedDataError` と `MeetingID`・`ChunkSequence` の `Codable`。TST-RCV-04）→ 4 以降を表の順に
 - **実装の各単位の前に**: 詳細設計の 6 文書（architecture・recording・storage・transcription・ui・export）は、ブランチ `docs/detailed-design` で書いた後に `dev` の基本設計が変わっていた。申し送りの解決の表の食い違い 32 件（手順 10 の失敗）は、レビュー対応（45 回目）で詳細設計を基本設計に合わせて解消し、手順 10 は通過している（基本設計 storage.md §4 の「既存のハッシュの記録」と詳細設計 §4.4 の `SealDecision` の食い違いも解消した）。申し送りの表が合っても、本文が基本設計と食い違う箇所は残りうるので、§1 の 4 以降の各行の着手の直前に、UD-10 の再確認で基本設計との食い違いを洗い出し、スキル `update-specs` で詳細設計を先に直す（既知の例だった DB の作り直しの保留 `rebuild_hold` は、53 回目のレビュー対応で詳細設計 storage.md §3.3・§9 と transcription.md §5.4・§8.1 に定義した）
-- **作業**: 順 3（作業単位 2: プロジェクト設定）
-- **終わりの条件**: `scripts/check.sh` の手順 0〜10 がすべて通る（Bundle Identifier の警告を除く）。かつ、アプリの Info.plist の `UIBackgroundModes` に `audio` がある（§12.2。検査は使ってよい値だけを確かめ、`audio` の有無は確かめないので、この条件で確かめる）
+- **作業**: 順 4（共通基盤の実装）
+- **終わりの条件**: architecture.md §13.1 の 1〜15 のテストが通り（15 は枠だけ）、§14 の対応表の状態が実装と一致し、`scripts/check.sh` の手順 0〜10 がすべて通る
 - **Red の記録**（PR を作るまで、失敗を確かめたテスト名と失敗の理由をここに書き、PR の説明へ移す。[test-requirements.md](docs/01-requirements/test-requirements.md) §6 の 2）:
   - 2026-12-01 `scripts/check.sh --steps 4`（変更前）: 「NG: 設定の違反 8 件」。[CON-03] `TARGETED_DEVICE_FAMILY = 1,2,7`（必要な値: 1）／[CON-03] `SUPPORTED_PLATFORMS = iphoneos iphonesimulator macosx xros xrsimulator`／[CON-04] `SWIFT_VERSION = 5.0`（必要な値: 6.0）／[TST-CI-01] `SWIFT_TREAT_WARNINGS_AS_ERRORS` が設定されていない／[SEC-PRV-01] 生成される Info.plist に `NSMicrophoneUsageDescription` がない／[BD-UI-10] `INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone` が縦だけでない／[SEC-PRV-03] `MinutesMobile/PrivacyInfo.xcprivacy` がない／[BD-UI-10] `INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad` を削除する（各構成 Debug・Release × iphoneos・iphonesimulator。ほかに警告 [CON-09]）。変更後: 「違反なし」（警告 [CON-09] だけ）
   - 2026-12-01 `scripts/check.sh --steps 1`（変更前）: `MinutesMobile/ContentView.swift:1:1`・`2:1` の `(sortImports)`。`.tools/bin/swiftformat .` の後に通過
   - 2026-12-01 `scripts/check.sh --steps 0,1,2,3,4,5,6,10` が通過（作業ツリー。手順 6 は Swift 6・警告をエラー扱いでのビルド）
+  - 2026-12-02 `scripts/check.sh --steps 7`（変更前）: 「NG: Packages/MinutesKit がない（中核ロジックの Package を作ってから実行する）」
+  - 2026-12-02 `scripts/test-lint-rules.py`（`trailing_comma` の `mandatory_comma` を外した設定）: 「`tools/lint-fixtures/trailing_comma/violation.swift`: 規則 trailing_comma の検出行が違う（期待 [3] / 実際 []）」「ok.swift: 期待 [] / 実際 [3]」。戻すと「OK: 規則の試験 25 規則・74 件」
+  - 2026-12-02 `swift test --package-path Packages/MinutesKit`（仮の実装: `UUID(uuidString:)` が通れば受け付ける）: 「TST-SEC-06 UUID の形式でない文字列は拒否される（SEC-INP-01）」が引数 `"E621E1F8-C36C-495A-93FC-0C247A3E6E5F"` で `Expectation failed: meetingID == nil`。architecture.md §3.1 の検証を入れて 2 件とも通過（2 回）
+  - 2026-12-02 `scripts/check.sh`（作業ツリー。全手順）: 手順 2 が `Packages/MinutesKit/.build` の自動生成のテストの入口で失敗 → `.swiftlint.yml` の `excluded` に足して解消。手順 7 が「Scheme MinutesKit is not currently configured for the test action」で失敗 → Package のスキームを `MinutesKit-Package` にして解消。手順 10 がコード片の不一致で失敗 → `--update-snippets` で解消。テストのない `MeetingID.init(_:)` を外した後の 1 回の実行で手順 0〜10 がすべて通過（手順 8 は行 100.0%。警告はアプリ側のカバレッジの未実装と [CON-09] だけ）
   - 2026-12-02 終わりの条件の `UIBackgroundModes`（§12.2）: `xcodebuild -scheme MinutesMobile -destination 'generic/platform=iOS Simulator' -derivedDataPath <リポジトリの外> build` の後に `plutil -extract UIBackgroundModes json -o - <app>/Info.plist`（変更前）: 「Could not extract value, error: No value at that key path or invalid key path: UIBackgroundModes」。変更後（`Config/MinutesMobile-Info.plist` と `INFOPLIST_FILE`）: `plutil -p` で `UIBackgroundModes = [audio, processing]`・`BGTaskSchedulerPermittedIdentifiers = [devplaceholder.RQ1V4M3F.MinutesMobile.transcription.*]`、`NSMicrophoneUsageDescription` と縦の向きも残り、バンドルの Info.plist は 1 つだけ。`scripts/check.sh --steps 0,1,2,3,4,5,6,10` が通過（作業ツリー。警告 [CON-09] だけ）
 
 ## 3. 止まっていること・オーナーの判断待ち
 
 | 事項 | 何を止めるか | 何を止めないか | 正 |
 | --- | --- | --- | --- |
-| Bundle Identifier が未確定 | 実機での実際の会議の録音（CON-09） | 作業単位 2 のほかの変更（検査は警告にとどめる） | [dev-environment.md](docs/03-detailed-design/dev-environment.md) §12.1 |
-| Git のフックが無効 | — | 作業単位 2 の最後に有効にする | [dev-environment.md](docs/03-detailed-design/dev-environment.md) §5 |
-| 作業単位 2 の前の PR は全手順の合格を得られない | 作業単位 2 の前の PR の統合（PR ごとに、手順 0〜10 の結果・失敗の記録とオーナーの承認が要る） | 作業単位 2 の作業・手元での確認（`--steps 0,2,3,5,6,10`）。作業単位 2 を済ませれば解消する | [基本設計 dev-environment.md](docs/02-basic-design/dev-environment.md) §6.2 の「初期導入の手順」 |
+| Bundle Identifier が未確定 | 実機での実際の会議の録音（CON-09） | 実装の全作業（検査は警告にとどめる） | [dev-environment.md](docs/03-detailed-design/dev-environment.md) §12.1 |
 | NFR-PWR-02 の例外（止める手段のない文字起こしの実行の残り）のオーナーの確認 | 文字起こしの実装と、その前の詳細設計 transcription.md の再確認（§1 の 9） | 作業単位 2・録音・保存の作業 | [基本設計 transcription.md](docs/02-basic-design/transcription.md) §14 |
 | OQ-06 は持ち越し | P2 の基本設計 | MVP の全作業 | [基本設計 README](docs/02-basic-design/README.md) §3 |
 | 試験の候補（TST・詳細設計に定義のないもの）の採否: 実機 28 件・結合 13 件・E2E 14 件・セキュリティの確認 1 件（検査に足すもの 1 件。ほかの 3 件は 2026-11-17 に採用して検査に入れ、SCI-PLT-25・SCI-PRV-16 は 2026-12-01 に採用して UI テストの一覧と実機の試験 TST-DEV-13 に足した） | 候補を TST と詳細設計の一覧に足す作業 | 定義済みの試験と、実装の全作業 | [device-test-design.md](docs/04-test-records/device-test-design.md) §7、[integration-test-items.md](docs/04-test-records/integration-test-items.md) §6、[e2e-test-items.md](docs/04-test-records/e2e-test-items.md) §6、[security-check-items.md](docs/04-test-records/security-check-items.md) §7 |
@@ -70,6 +72,7 @@
 
 | 日付 | 内容 |
 | --- | --- |
+| 2026-12-02 | 作業単位 2 を完了: `Packages/MinutesKit`（§11.1 の Package.swift。`MinutesDomain` 以外はコメントだけの置き場所）、アプリのテストターゲット `MinutesMobileTests`・`MinutesMobileUITests`（テスト 0 件）、ローカル Package の参照と製品のリンク、共有のスキームを追加。JSON 形式の `project.xcproj` の書き方は読み込みのエラー文で確かめて dev-environment.md §11.2 に記録。Package のテストはアプリのスキームから参照できなかったので、手順 7 で Package の中のスキーム `MinutesKit-Package` をシミュレータで実行する（§11.2 を改めた。BD-DEV-04 は変えない）。手順 8 は数える行が要るため、オーナーの決定で architecture.md §13.1 の 1（`MeetingID` の検証。TST-SEC-06 のうち会議 ID の部分）を TDD で実装（§12.3 に記録）。その前に §11.2 の SwiftFormat と SwiftLint の食い違い 2 件を解消（`trailing_comma` の `mandatory_comma`・`--disable swiftTestingTestCaseNames`、fixture `trailing_comma/` と `test-lint-rules.py` の `CONFIGURED_RULES`）。`.swiftlint.yml` の `excluded` に `Packages/MinutesKit/.build`。アプリ側のカバレッジの集計の時期を ui の実装に移した（§4.4・`check.sh` の警告文）。dev-environment.md の行数の上限のため `.swiftlint.yml` の全文を分冊 `dev-environment-lint.md` へ移した。`check.sh` の手順 0〜10 の通過を確かめ、`scripts/setup.sh --hooks` でフックを有効にした。CLAUDE.md の現状を更新。§2 の次のアクションを順 4（共通基盤）に進めた |
 | 2026-12-02 | 作業単位 2 の続き（§12.2 の Info.plist）: 同期フォルダ `MinutesMobile/` の外に `Config/MinutesMobile-Info.plist`（`UIBackgroundModes` に `audio`・`processing`、`BGTaskSchedulerPermittedIdentifiers` に `$(PRODUCT_BUNDLE_IDENTIFIER).transcription.*`）を作り、`project.xcproj` に `INFOPLIST_FILE` を足した（`GENERATE_INFOPLIST_FILE` は `YES` のまま合成）。成果物の Info.plist で Red（鍵なし）と Green を確かめ §2 に記録。終わりの条件のうち `audio` の有無を満たした。dev-environment.md §12（満たす要件に FR-REC-05・NFR-PWR-03、§12.1 の表に `INFOPLIST_FILE`、§12.2 に置き場所の理由と `file:` の印つきのコード片）を更新。`check.sh` の手順 0〜6・10 と `verify-docs.py` が通過。§2 の次のアクションを §11 の Package とテストターゲットに進めた |
 | 2026-12-02 | レビュー対応（62 回目。3 件。すべて対応）: 検査: `verify-docs.py` の `mask_code_spans` が HTML の開始タグ・終了タグ（`RAW_HTML_TAG`。属性は行をまたいでよい）を 1 つの塊として空白に置き換え、属性の中の「[」「]」・逆引用符で囲むリンクを無効にしない・コードを開かない（タグの外の入れ子のリンクは、これまでどおり外側を無効にする）。足した docs の自己試験 5 件のうち 4 件が変更前の版で失敗することを確かめた（[check-self-tests.md](docs/04-test-records/check-self-tests.md) §1）。`test-checks.py docs` の 507 件が通過。書き出し: `ExportSnapshot.chunks` の注釈を §2 の例外に合わせ、位置不明の Chunk はヘッダの検証だけでは入れず、ハッシュの記録がない・読めないものは利用者の別の選択（既定は含めない）でだけ入れるとした（export.md §3.4）。CLAUDE.md: プロジェクト設定の節で、`TARGETED_DEVICE_FAMILY`・`SUPPORTED_PLATFORMS`・`SWIFT_VERSION` の変更を済み（2026-12-01）とし、残り（Bundle Identifier の確定・Personal Team）と分けた。`verify-docs.py` が通過。§2 の次のアクションは変わらない |
 | 2026-12-02 | レビュー対応（61 回目。2 件。すべて対応）: 保存: `quarantine` で競合の版の有無を確かめる `await` の後、`.part` の削除・隔離の rename の前に削除中の印を確かめ、ファイル操作の後の競合の記録の前にも確かめる（storage.md §4.4。削除が始まっていなければ動作は変わらない）。書き出し: 連結した録音の失敗を問題の種類で分け、`unknownLengthLoss` は `export_audio_missing`（長さの分からない欠落。その部分の音声は失われている）、`unknownChunkPosition` は新しい `export_audio_position_unknown`（位置の分からない録音。ファイルは残っている）にした（30 種・90 の鍵。architecture.md §8.2、ui.md §6・§11.1、export.md §3.2・§10.1 の 22）。変えた Swift のコード片はビルドしていない。§2 の次のアクションは変わらない |

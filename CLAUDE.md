@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 iPhone 専用・端末内完結の議事録アプリ（録音 → 端末内文字起こし → Phase 2 で端末内 LLM 要約）。PC/Web 版 Minutes（別リポジトリ `Minutes` の `docs/design-local-phase*.md`、読み取り専用）の原則を iOS へ移植する。
 
-**アプリの実装は未着手**。`MinutesMobile/` は Xcode テンプレートの Hello World のまま。検査の仕組み（`scripts/`・静的解析の規則・フックのファイル）だけを先に入れてある。リポジトリの正は `docs/` の要件定義書であり、コードを書く前に必ず該当する要件 ID を確認する。
+**アプリの実装はほぼ未着手**。`MinutesMobile/` は Xcode テンプレートの Hello World のまま。検査の仕組み（`scripts/`・静的解析の規則・フック）と、中核ロジックの Package `Packages/MinutesKit`・テストターゲットの置き場所を入れてあり、実装済みの型は `MeetingID` の検証だけ（2026-12-02）。リポジトリの正は `docs/` の要件定義書であり、コードを書く前に必ず該当する要件 ID を確認する。
 
 - **進捗・次のアクション: `PROGRESS.md`**（作業を始める前に §2 を読み、終えたら必ず書き換える）。仕様書の更新はスキル `update-specs`、Swift の実装はスキル `tdd-implement` の手順で行う
 - 文書索引・規約・オーナー決定事項（UD）: `docs/README.md`
@@ -36,9 +36,15 @@ xcodebuild -list -project MinutesMobile.xcodeproj
 xcodebuild -project MinutesMobile.xcodeproj -scheme MinutesMobile \
   -destination 'generic/platform=iOS Simulator' build
 
-# テスト全件（テストターゲット追加後）。シミュレータは最低 OS（iOS 27.2）以上の iPhone を選ぶ
+# Package のテスト（Mac 上。速い）
+swift test --package-path Packages/MinutesKit
+
+# アプリのテスト全件。シミュレータは最低 OS（iOS 27.2）以上の iPhone を選ぶ
 SIM="platform=iOS Simulator,id=$(scripts/find-simulator.py)"
 xcodebuild -project MinutesMobile.xcodeproj -scheme MinutesMobile -destination "$SIM" test
+
+# Package のテストをシミュレータで（アプリのスキームからは参照できないので Package の中で。スキームは MinutesKit-Package）
+(cd Packages/MinutesKit && xcodebuild -scheme MinutesKit-Package -destination "$SIM" test)
 
 # 単一テスト（Swift Testing: -only-testing:<TestTarget>/<Suite>/<test>）
 xcodebuild -project MinutesMobile.xcodeproj -scheme MinutesMobile -destination "$SIM" \
@@ -63,8 +69,9 @@ scripts/test-checks.py            # 検査スクリプトの自己試験
 scripts/verify-docs.py            # 文書の整合（--update-snippets で詳細設計のコード片を実ファイルから書き直す）
 ```
 
-- **現在、手順 7〜9 は失敗する**（Package とテストターゲットがない。手順 1・4 は 2026-12-01 に整形・プロジェクト設定の変更・プライバシーマニフェストの作成で解消した）。作業単位 2 の残り（詳細設計 §11 の Package とテストターゲット）で解消する。検査を弱めて通さない（手順 10 は、取り込みで生じた申し送りの表の食い違いを 2026-11-27 に解消して通過している）。
-- Git のフック（`.githooks/`）はまだ有効にしていない。上の失敗が解消したら `scripts/setup.sh --hooks` で有効にする（`--hooks` なしはツールの導入だけ）。
+- 手順 0〜10 はすべて通る（2026-12-02。作業単位 2 で Package・テストターゲット・最初のテストを入れた）。手順 8 は、Package に数える行がなければ失敗する（空の Package を合格にしない）。検査を弱めて通さない。
+- Git のフック（`.githooks/`）は 2026-12-02 に `scripts/setup.sh --hooks` で有効にした（コミット前に `check.sh --staged`、プッシュ前に手順 0〜8・10 を専用の作業ツリーで実行する）。別の複製では同じコマンドで有効にする（`--hooks` なしはツールの導入だけ）。
+- `project.xcproj`（JSON 形式）でのテストターゲット・ローカル Package の書き方は、詳細設計 `dev-environment.md` §11.2 にある（公開された仕様はなく、Xcode の読み込みのエラー文で確かめたもの）。
 - 規則を足す・変えるときは、`tools/lint-fixtures/<規則名>/` の違反例（`// expect: <規則名>` の印）と正常例も同じ作業で直す。検査を足したら、自己試験に加えて、検査の側をわざと壊して自己試験が失敗することも確かめる。
 - スクリプトは macOS 同梱の bash 3.2 と Xcode 同梱の python3（標準ライブラリだけ）で動かす。bash の注意点（全角文字の直前の変数は `${name}`、手順の関数を条件の中で呼ばない、EXIT の trap で明示的に `exit` する）は詳細設計 §2.3 にある。
 
