@@ -95,6 +95,13 @@ SHORTCUT_LINK = re.compile(r"(?<![\\\]])\[(?!\^)([^\[\]]+)\](?![\[(])")
 CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 # 逆引用符の連続（インラインのコードの区切りの候補。mask_code_spans が使う）
 BACKTICK_RUN = re.compile(r"`+")
+# インラインの HTML の開始タグ・終了タグ（CommonMark の raw HTML。属性は行をまたいでよい）。mask_code_spans が 1 つの塊として
+# 読み、属性の中の「[」「]」「`」をリンクの括弧・コードの区切りにしない
+RAW_HTML_TAG = re.compile(
+    r"<[A-Za-z][A-Za-z0-9-]*"
+    r"(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:[^\s\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*"
+    r"\s*/?>"
+    r"|</[A-Za-z][A-Za-z0-9-]*\s*>")
 DETAILED_MAPPING = "要件 ID ↔ テスト"
 # 対応表で検査・試験を書く列の見出しに含まれる語
 TEST_COLUMN_WORDS = ("試験", "検査", "テスト")
@@ -695,6 +702,8 @@ def mask_code_spans(text: str) -> str:
     - コードの外のバックスラッシュのエスケープ（「\」と ASCII の記号）は 2 文字の塊として残す。エスケープした逆引用符は
       コードを開かず、エスケープした「<」はコメントを開かず、エスケープした「[」「]」はリンクの括弧にならない。
     - コメント（<!-- … -->）は行をまたいでよい。中の逆引用符はコードの区切りにしない。閉じていなければ文字のまま読む。
+    - HTML の開始タグ・終了タグ（RAW_HTML_TAG）は 1 つの塊として空白に置き換える。属性の中の「[」「]」・逆引用符は、リンクの
+      括弧（囲むリンクを無効にする内側のリンク）にもコードの区切りにもしない。タグの外の入れ子のリンクは、これまでどおり外側を無効にする。
     - 逆引用符の連続は、同じ長さの連続で閉じるインラインのコードを開く（改行も中身に含む）。コードの中のバックスラッシュは
       文字どおりで、中のコメントの形はコメントにしない。閉じる連続がなければ文字のまま読む。
     - リンクの文を閉じる「]」に、成立するリンク先とタイトル（inline_link_tail）が続けば、閉じる「)」までをそのまま残す。
@@ -719,6 +728,14 @@ def mask_code_spans(text: str) -> str:
             if close >= 0:
                 out.append("\n" * text.count("\n", position, close + 3))
                 position = close + 3
+                previous = ""
+                continue
+        if char == "<":
+            tag = RAW_HTML_TAG.match(text, position)
+            if tag is not None:
+                # タグは表示されない 1 つの塊。属性の中の括弧で、囲むリンクを無効にしない（改行は残す）
+                out.append("".join("\n" if item == "\n" else " " for item in tag.group(0)))
+                position = tag.end()
                 previous = ""
                 continue
         if char == "`":

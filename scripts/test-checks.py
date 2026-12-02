@@ -8473,6 +8473,12 @@ def run_docs_cases() -> None:
         ("画像を含むリンクの画像", "[![図](missing.png)](../README.md)", "missing.png"),
         ("画像の文の中のリンクの外側の画像", "![図 [内](../README.md)](missing.png)", "missing.png"),
         ("画像の中のリンクで無効になる外側", "[外 ![図 [内](../README.md)](../README.md)](missing.md)", ""),
+        # HTML のタグは 1 つの塊。属性の中の括弧はリンクにならず、囲むリンクを無効にしない。タグの間の入れ子のリンクは外側を無効にする
+        ("タグの属性の中のリンクの形の外側", '[外 <span title="[内](../README.md)">注</span>](missing.md)', "missing.md"),
+        ("タグの属性の中の「]」", '[外 <span title="]">注</span>](missing.md)', "missing.md"),
+        ("行をまたぐタグの属性の中のリンクの形", '[外 <span\ntitle="[内](../README.md)">注</span>](missing.md)', "missing.md"),
+        ("タグの属性の中の逆引用符の後のリンク", '<span title="`">注</span> [例](missing.md) 続き `', "missing.md"),
+        ("タグの間の入れ子のリンクの外側", "[外 <b>[内](../README.md)</b>](missing.md)", ""),
         # 成立しない外側のリンクのタイトルの逆引用符はコードを開く（コードの中のリンクの形は確かめない）。
         # 成立するリンクのタイトルの逆引用符はコードを開かない（上の「タイトルの中の逆引用符の後のリンク」）
         ("成立しない外側のリンクのタイトルの逆引用符", '[外 [内](../README.md)](../README.md "題 `") [後](missing.md) 続き `', ""),
