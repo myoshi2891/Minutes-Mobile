@@ -330,8 +330,10 @@ struct ActivityShareSheet: UIViewControllerRepresentable {
 public struct ExportSnapshot: Equatable, Sendable {
     public let meeting: MeetingID
     /// 保存済みの Chunk（連番・開始サンプル・サンプル数・記録したハッシュ・ファイルの状態）。
-    /// 開始位置が不明な Chunk（storage.md §9 の照合 d）は開始サンプルが nil。ヘッダの検証に通れば、録音一式に入れて目録の
-    /// chunks に開始サンプル null で載せる（§2・§4.2）。連結した録音には入れない
+    /// 開始位置が不明な Chunk（storage.md §9 の照合 d）は開始サンプルが nil。録音一式に入れるのは、ヘッダの検証に通り、
+    /// かつハッシュの記録が読めるもの（一致しないものは手順 7 で続けると選んだ場合）か、記録がない・読めないもので利用者が
+    /// 含めると別に選んだもの（既定は含めない）だけ（§2 の例外の①・①'・②）。入れたものは目録の chunks に開始サンプル null で
+    /// 載せる（§4.2）。連結した録音には入れない
     public let chunks: [SavedChunkEntry]
     /// メモリ上の未保存 Chunk と永続化した未保存の記録（連番・元の範囲）
     public let unsaved: [UnsavedChunkEntry]
