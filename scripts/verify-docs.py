@@ -694,7 +694,7 @@ def inline_link_tail(text: str, position: int) -> Optional[Tuple[str, int]]:
     return (destination, at) if text.startswith(")", at) else None
 
 
-def mask_code_spans(text: str) -> str:
+def mask_code_spans(text: str, keep_tags: bool = False) -> str:
     """段落の文（続きの行を改行でつないだもの）の、インラインのコードを空白に置き換え、HTML のコメントを除いて返す。
     どちらも改行は残す（呼び出し側が行に戻し、診断の行番号を保つ）。
 
@@ -704,6 +704,7 @@ def mask_code_spans(text: str) -> str:
     - コメント（<!-- … -->）は行をまたいでよい。中の逆引用符はコードの区切りにしない。閉じていなければ文字のまま読む。
     - HTML の開始タグ・終了タグ（RAW_HTML_TAG）は 1 つの塊として空白に置き換える。属性の中の「[」「]」・逆引用符は、リンクの
       括弧（囲むリンクを無効にする内側のリンク）にもコードの区切りにもしない。タグの外の入れ子のリンクは、これまでどおり外側を無効にする。
+      keep_tags が真なら、タグを空白にせずそのまま残す（ほかは同じで、結果の長さと位置も同じ）。参照のラベルの文字を取り出すのに使う。
     - 逆引用符の連続は、同じ長さの連続で閉じるインラインのコードを開く（改行も中身に含む）。コードの中のバックスラッシュは
       文字どおりで、中のコメントの形はコメントにしない。閉じる連続がなければ文字のまま読む。
     - リンクの文を閉じる「]」に、成立するリンク先とタイトル（inline_link_tail）が続けば、閉じる「)」までをそのまま残す。
@@ -733,8 +734,9 @@ def mask_code_spans(text: str) -> str:
         if char == "<":
             tag = RAW_HTML_TAG.match(text, position)
             if tag is not None:
-                # タグは表示されない 1 つの塊。属性の中の括弧で、囲むリンクを無効にしない（改行は残す）
-                out.append("".join("\n" if item == "\n" else " " for item in tag.group(0)))
+                # タグは表示されない 1 つの塊。属性の中の括弧で、囲むリンクを無効にしない（改行は残す）。keep_tags では
+                # 同じ位置にタグの文字を残す（参照のラベルを定義と照合するため。区切りの判定は keep_tags なしの結果で行う）
+                out.append(tag.group(0) if keep_tags else "".join("\n" if item == "\n" else " " for item in tag.group(0)))
                 position = tag.end()
                 previous = ""
                 continue
@@ -854,8 +856,8 @@ BLOCK_START = re.compile(r"^ {0,3}(?:>|#{1,6}(?:\s|$)|[-+*]\s|\d{1,9}[.)]\s)")
 QUOTE_MARKER = re.compile(r" {0,3}>")
 
 
-def quote_prefix(line: str) -> Tuple[int, str]:
-    """行頭の引用の印（入れ子を含む）の数と、印を除いた本文を返す。段落の続きは、印を除いた本文で判定する。
+def quote_prefix(line: str, limit: Optional[int] = None) -> Tuple[int, str]:
+    """行頭の引用の印（入れ子を含む。limit があればその数まで）の数と、印を除いた本文を返す。段落の続きは、印を除いた本文で判定する。
 
     印の後の任意の空白は 1 桁だけを消費する（CommonMark）。印の後がタブなら、タブの幅（4 桁ごとの位置まで）のうち 1 桁だけを
     印の一部とし、残りの桁を同じ数の空白として本文の頭に残す（「>\t  コード」の本文は字下げ 4 桁で、字下げしたコードになる）。
@@ -864,7 +866,7 @@ def quote_prefix(line: str) -> Tuple[int, str]:
     depth = 0
     column = 0
     rest = line
-    while True:
+    while limit is None or depth < limit:
         found = QUOTE_MARKER.match(rest)
         if not found:
             break
@@ -1392,10 +1394,13 @@ class Checker:
                     expanded = line.expandtabs(4)
                     if len(expanded) - len(expanded.lstrip(" ")) < quoted_comment_item:
                         quoted_comment = None
-                # 空の引用の行は項目を出ない（項目の中の空行）。深い引用の行は、コメントの深さでの字下げが分からないので見ない
-                if quoted_comment is not None and quoted_comment_inner_item and depth == quoted_comment and body.strip():
-                    inner = body.expandtabs(4)
-                    if len(inner) - len(inner.lstrip(" ")) < quoted_comment_inner_item:
+                # コメントを開いた深さの印だけを除いた本文の字下げで判定する（深い引用の行も、その深さで項目を出たかを見る。
+                # 「> - 項目」「>   <!-- 注」「> > [例](x.md)」の 3 行目は項目の外の引用）。空の引用の行は項目を出ない（項目の中の空行）。
+                # 浅い引用の行は、下の判定がコメントを終える
+                if quoted_comment is not None and quoted_comment_inner_item and depth >= quoted_comment:
+                    _, content = quote_prefix(line, quoted_comment)
+                    inner = content.expandtabs(4)
+                    if inner.strip() and len(inner) - len(inner.lstrip(" ")) < quoted_comment_inner_item:
                         quoted_comment = None
                 if quoted_comment is not None:
                     # 同じ引用の中で続く行（深さが浅くならず、間に別のブロックがない）はコメントの中。閉じる印のある行も
@@ -1446,13 +1451,18 @@ class Checker:
             # リンクに見えないようにする（「[a]`x`(b.md)」を「[a](b.md)」にしない）。コードは段落の中で行をまたぎうるので、
             # 段落（続きの行をつないだもの）ごとに探し、改行は残して行に戻す（診断の行番号を保つ。引用の段落も印を除いた本文で同じ）
             masked: List[Tuple[int, str, bool]] = []
+            # 各行の、タグを残した版（位置は masked の行と同じ）。参照のラベルは区切りをタグを除いた行で探し、文字はこちらから
+            # 取り出す（定義のラベルはタグの文字を含む。「[a <b>x</b>][]」を「[a <b>x</b>]: …」と照合する）
+            tagged: List[str] = []
             paragraph: List[Tuple[int, str, bool]] = []
             for entry in entries + [(0, "", False)]:
                 if not entry[2] and paragraph:
                     # コメントは表示されないので除き、コードは空白に置き換える（どちらも改行は残して行を保つ）
-                    joined = mask_code_spans("\n".join(line for _, line, _ in paragraph))
+                    source = "\n".join(line for _, line, _ in paragraph)
+                    joined = mask_code_spans(source)
                     for (number, _, continues), line in zip(paragraph, joined.split("\n")):
                         masked.append((number, line, continues))
+                    tagged.extend(mask_code_spans(source, keep_tags=True).split("\n"))
                     paragraph = []
                 paragraph.append(entry)
             entries = masked
@@ -1469,12 +1479,16 @@ class Checker:
                             break
                         pending.append(later)
                 targets, openers, (line, *pending) = link_destinations(line, openers, pending)
+                original = tagged[at]
+
+                def label_at(found: "re.Match[str]", group: int) -> str:
+                    return original[found.start(group):found.end(group)]
                 position = 0
                 while True:
                     found = REFERENCE_LINK.search(line, position)
                     if found is None:
                         break
-                    text_part, label = found.groups()
+                    text_part, label = label_at(found, 1), label_at(found, 2)
                     # 定義のないラベルはリンクにならない（GFM でもそのまま文字として表示される）。その場合は次の「[」から
                     # 読み直す（[foo][bar][baz] の [bar] が未定義でも、後ろの [bar][baz] を参照として確かめる）
                     target = definitions.get(reference_label(label or text_part))
@@ -1486,15 +1500,15 @@ class Checker:
                     position = found.end()
                     # 直後に続く「[ラベル]」（後ろに「[」「(」が続かないもの）は短縮形の参照になりうる。SHORTCUT_LINK は「]」の
                     # 直後の「[」を除くので、ここで確かめる（後ろに「[」が続くものは、次の繰り返しが参照として読む）
-                    adjacent = re.match(r"\[(?!\^)([^\[\]]+)\](?![\[(])", line[position:])
+                    adjacent = re.compile(r"\[(?!\^)([^\[\]]+)\](?![\[(])").match(line, position)
                     if adjacent is not None:
-                        shortcut = definitions.get(reference_label(adjacent.group(1)))
+                        shortcut = definitions.get(reference_label(label_at(adjacent, 1)))
                         if shortcut is not None:
                             targets.append(shortcut)
-                        position += adjacent.end()
+                        position = adjacent.end()
                 # 定義のないラベルはリンクにならない（定義の行は上で読み飛ばした）
-                for label in SHORTCUT_LINK.findall(line):
-                    target = definitions.get(reference_label(label))
+                for shortcut_found in SHORTCUT_LINK.finditer(line):
+                    target = definitions.get(reference_label(label_at(shortcut_found, 1)))
                     if target is not None:
                         targets.append(target)
                 for target in targets:
