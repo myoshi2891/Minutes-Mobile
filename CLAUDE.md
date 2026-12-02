@@ -68,10 +68,15 @@ scripts/verify-docs.py            # 文書の整合（--update-snippets で詳�
 - 規則を足す・変えるときは、`tools/lint-fixtures/<規則名>/` の違反例（`// expect: <規則名>` の印）と正常例も同じ作業で直す。検査を足したら、自己試験に加えて、検査の側をわざと壊して自己試験が失敗することも確かめる。
 - スクリプトは macOS 同梱の bash 3.2 と Xcode 同梱の python3（標準ライブラリだけ）で動かす。bash の注意点（全角文字の直前の変数は `${name}`、手順の関数を条件の中で呼ばない、EXIT の trap で明示的に `exit` する）は詳細設計 §2.3 にある。
 
-## 実装着手時に必ず行うプロジェクト設定変更（CON-03 / 04 / 09）
+## プロジェクト設定（CON-03 / 04 / 09）
 
-- `TARGETED_DEVICE_FAMILY` を `1,2,7` → `1`（iPhone のみ）に変更。`SUPPORTED_PLATFORMS` も iOS のみに絞る
-- `SWIFT_VERSION` を `5.0` → Swift 6 言語モードに変更し、厳格な並行性チェックで警告ゼロ（警告はエラー扱い）
+済み（2026-12-01）:
+
+- `TARGETED_DEVICE_FAMILY` を `1`（iPhone のみ）、`SUPPORTED_PLATFORMS` を iOS のみ（`iphoneos iphonesimulator`）に変更した
+- `SWIFT_VERSION` を `6.0`（Swift 6 言語モード）にし、警告をエラー扱いにした（`SWIFT_TREAT_WARNINGS_AS_ERRORS`）。以後も厳格な並行性チェックで警告ゼロを保つ
+
+残り・守り続けること:
+
 - **最初の実録音の前に `PRODUCT_BUNDLE_IDENTIFIER` を確定する。** 現在は `devplaceholder.$(PROJECT_UNIQUE_VALUE…)` の仮値で、変更するとアプリのデータ領域が別物になり既存録音を読めなくなる。確定後は変更しない
 - 配布は無料の Personal Team のみ（UD-02）。Personal Team で使えない capability に依存しない
 
