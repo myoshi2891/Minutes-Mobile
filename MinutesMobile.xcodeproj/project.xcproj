@@ -38,6 +38,7 @@
         "ENABLE_PREVIEWS": "YES",
         "ENABLE_USER_SELECTED_FILES": "readonly",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "Config/MinutesMobile-Info.plist",
         "INFOPLIST_KEY_NSMicrophoneUsageDescription": "会議を録音し、この iPhone の中だけで文字起こしするためにマイクを使用します。音声は端末外へ送信されません。",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]": "YES",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]": "YES",
