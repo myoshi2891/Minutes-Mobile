@@ -749,7 +749,8 @@ errno から種類への写像（`ErrnoMapping`）:
 手順（`MinutesApplication`）は `MinutesStorage` を参照できないので、保存の入口は Domain の protocol として切る（[architecture.md](architecture.md) §2.1）。録音が使う入口は次の `ChunkStoring` である。
 
 ```swift
-/// 書きかけファイルの同期の周期（BD-STO-07）。追記したサンプル数で数え、タイマーを使わない（INV-08）
+/// 書きかけファイルの同期の周期（BD-STO-07）。追記したサンプル数で数え、タイマーを使わない（INV-08）。
+/// 書きかけファイル（会議と連番）ごとに 1 つ持つ（§4.4 の MeetingStore.cadences）
 public struct SyncCadence: Equatable, Sendable {
     /// 80,000 サンプル = 5 秒分（設計値）
     public let intervalSamples: Int
@@ -765,11 +766,6 @@ public struct SyncCadence: Equatable, Sendable {
         guard sinceLastSync >= intervalSamples else { return false }
         sinceLastSync = 0
         return true
-    }
-
-    /// Chunk を確定したら数え直す
-    public mutating func reset() {
-        sinceLastSync = 0
     }
 }
 
@@ -896,7 +892,10 @@ public enum SealDecision: Equatable, Sendable {
             try files.create(part, contents: WAVHeader.provisional(), stage: .createFile)
         }
         try files.append(ChunkHasher.bytes(of: samples), to: part)
-        if cadence.shouldSynchronize(afterAppending: samples.count) {
+        // 周期は書きかけファイルごとに数える（下の cadences）
+        if cadences[ChunkKey(meeting: meeting, sequence: sequence), default: SyncCadence()]
+            .shouldSynchronize(afterAppending: samples.count)
+        {
             try files.synchronize(part, durable: false)
         }
     }
@@ -913,6 +912,11 @@ public enum SealDecision: Equatable, Sendable {
     /// 確定中の Chunk（会議と連番）。同じ連番の確定を重ねない（下の seal の冒頭と endSealing）
     private var sealing: Set<ChunkKey> = []
     private var sealWaiters: [ChunkKey: [CheckedContinuation<Void, Never>]] = [:]
+
+    /// 書きかけファイルごとの同期の周期（§4.3）。確定では、その連番の分だけを外す（下の seal）。
+    /// 1 つを共有して確定で数え直すと、古い連番の確定（重複した確定の待ち明けを含む）が、次の連番の追記で
+    /// たまった数を 0 に戻し、次の同期が約 80,000 サンプルより遅れるため
+    private var cadences: [ChunkKey: SyncCadence] = [:]
 
     /// 削除中の会議（メモリ上の削除中の印。§10 の手順 0 で付ける）。会議ごとの発行済みの I/O の一覧（基本設計 §9）は
     /// beginIssuedIO・endIssuedIO で出し入れし、§10 の手順 1 は一覧が空になるまで待つ
@@ -939,7 +943,8 @@ public enum SealDecision: Equatable, Sendable {
         let issued = beginIssuedIO(meeting)
         defer { endIssuedIO(issued) }
         try rejectIfDeleting(meeting)
-        cadence.reset()
+        // この連番の周期だけを外す（ほかの連番、特に追記中の次の連番の周期には触れない）
+        cadences[key] = nil
         let part = layout.partFile(meeting, chunk.sequence)
         let published = layout.chunk(meeting, chunk.sequence)
         let incoming = try await work.completePart(part, samples: chunk.samples)
@@ -1810,7 +1815,7 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | 23 | 開始位置の復元（結合） | 割り込みの境界の短い Chunk と欠番を含む会議で DB を作り直す。各 Chunk の開始サンプルがハッシュの記録の値で戻り、WAV のない連番が記録の位置で `missing` になること。記録のない WAV が開始位置不明の `invalid` になり、復旧の結果に数えられること | FR-RCV-01、INV-10 |
 | 24 | 書き込みの I/O の遅れ（結合） | 未保存の記録・`meeting.json` の I/O を止めたまま（時計を注入して上限を過ぎさせる）、Barrier の入力と書き出しのスナップショットが待たずに返ること。古い試行・古い世代の完了が新しい範囲・内容を戻さないこと。戻らない rename の取り消しの 3 通り | NFR-REL-05 |
 | 25 | 持ち主の直列化（結合） | 保護クラスの書き込みを止めている間の `accept` が完了まで返らず、返った後は会議が `open` であること | SEC-DAT-02 |
-| 26 | 確定の I/O を actor の外で行う（結合） | 止めた `FileSystem` の差し替えで `seal` の同期（`F_FULLFSYNC`）を止めている間に、`appendPart`・`recordUnsaved`・空白区間と割り込みの記録の永続化・書き出しのスナップショットが返ること（スナップショットでは確定中の Chunk が保存済みに現れないこと）。止めた同期を進めると登録されること。同じ連番の `seal` を重ねて呼ぶと、後の呼び出しが前の完了を待ってから判定をやり直し、正式名のファイル・ハッシュの記録・行がそれぞれ 1 つになること（前の呼び出しを失敗させた場合も、後の呼び出しで保存されること）。確定の I/O を止めた会議の削除が、§10 の手順 1 の待機でその I/O を待ち、I/O から戻った確定が削除中の印を見て登録しないこと | TST-SAV-01・02、NFR-REL-05 |
+| 26 | 確定の I/O を actor の外で行う（結合） | 止めた `FileSystem` の差し替えで `seal` の同期（`F_FULLFSYNC`）を止めている間に、`appendPart`・`recordUnsaved`・空白区間と割り込みの記録の永続化・書き出しのスナップショットが返ること（スナップショットでは確定中の Chunk が保存済みに現れないこと）。止めた同期を進めると登録されること。同じ連番の `seal` を重ねて呼ぶと、後の呼び出しが前の完了を待ってから判定をやり直し、正式名のファイル・ハッシュの記録・行がそれぞれ 1 つになること（前の呼び出しを失敗させた場合も、後の呼び出しで保存されること）。連番 N の確定を止めている間に連番 N + 1 へ追記し、その間に連番 N の重複した確定が待ち明けで動いても、N + 1 の `.part` の途中の同期が、N + 1 への追記の累計で 80,000 サンプルごとに行われること（数え直されないこと）。確定の I/O を止めた会議の削除が、§10 の手順 1 の待機でその I/O を待ち、I/O から戻った確定が削除中の印を見て登録しないこと | TST-SAV-01・02、NFR-REL-05 |
 
 ### 12.2 失敗の注入と差し替え
 
@@ -1946,7 +1951,7 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | 空き容量の値が、実際の書き込みの可否と一致する | OS の推定値である | 書き込みの失敗の捕捉を最後の防衛線にする |
 | `PRAGMA quick_check` で、壊れた DB を検出できる範囲 | 全ページの検査ではない | 壊れた DB の試験（§12.1 の 18）。読み書きの途中で `database_corrupt` が返った場合も、次の起動で退避する |
 | 保護データを読めない状態でアプリが起動される経路があるか | 分からない（録音・継続処理タスクは前面から始める設計） | TST-DEV-03。経路がなくても、退避しない規則（§3.5）は残す |
-| 2026-11-27〜12-01 に変えた・足したコード片（12-01 に変えた §4.4 の `seal`（`async`・確定中の印・`ChunkFileWork` の `@concurrent` の関数で actor の外の I/O・発行済みの I/O の一覧への登録と `await` の後の削除中の確認。`rejectIfDeleting` が返す `StorageFailure.rejectedForDeletion` の種類と段は未定で、実装の作業で architecture.md §8 の `StorageFailureKind` と合わせて決める）・`quarantine`・`ChunkFileWork`、§3.1 の `UnsavedChunkRecord`・`GapRecord.endIsArrivalBound`（11-30）、§4.4 の `ExistingHashRecord`・`SealDecision`・`seal`・`ChunkTable.removeUnsavedRecord`、§8 の `ProtectionCoordinating`、§9 の `UnsavedReconcile`）がビルドできる | ビルドしていない（§12.3 の確認は、それより前の版のもの） | 保存の実装の最初にビルドとテストで確かめ、本書を直す |
+| 2026-11-27〜12-03 に変えた・足したコード片（12-03 に変えた §4.3 の `SyncCadence`（`reset` を外し、書きかけファイルごとに持つ）と §4.4 の `appendPart`・`cadences`、12-01 に変えた §4.4 の `seal`（`async`・確定中の印・`ChunkFileWork` の `@concurrent` の関数で actor の外の I/O・発行済みの I/O の一覧への登録と `await` の後の削除中の確認。`rejectIfDeleting` が返す `StorageFailure.rejectedForDeletion` の種類と段は未定で、実装の作業で architecture.md §8 の `StorageFailureKind` と合わせて決める）・`quarantine`・`ChunkFileWork`、§3.1 の `UnsavedChunkRecord`・`GapRecord.endIsArrivalBound`（11-30）、§4.4 の `ExistingHashRecord`・`SealDecision`・`seal`・`ChunkTable.removeUnsavedRecord`、§8 の `ProtectionCoordinating`、§9 の `UnsavedReconcile`）がビルドできる | ビルドしていない（§12.3 の確認は、それより前の版のもの） | 保存の実装の最初にビルドとテストで確かめ、本書を直す |
 | `MeetingRecordStoring` などの protocol のシグネチャ | `ChunkStoring` だけをビルドして確かめた | 保存の実装で確定し、本書に追記する |
 | 120 分の会議の Barrier（約 220 MiB の読み直し）にかかる時間 | 測っていない | 保存の実装（計測値）。進み具合を表示する |
 
