@@ -8479,6 +8479,10 @@ def run_docs_cases() -> None:
         ("行をまたぐタグの属性の中のリンクの形", '[外 <span\ntitle="[内](../README.md)">注</span>](missing.md)', "missing.md"),
         ("タグの属性の中の逆引用符の後のリンク", '<span title="`">注</span> [例](missing.md) 続き `', "missing.md"),
         ("タグの間の入れ子のリンクの外側", "[外 <b>[内](../README.md)</b>](missing.md)", ""),
+        # タグの中の空白は空白・タブと高々 1 つの行末だけ（全角空白・NBSP で区切ったものはタグでなく、属性の形はリンクになる）
+        ("タブで区切ったタグの属性の中のリンクの形", '[外 <span\ttitle="[内](../README.md)">注</span>](missing.md)', "missing.md"),
+        ("全角空白で区切ったタグの形の中のリンク", '[外 <span　title="[内](../README.md)">注</span>](missing.md)', ""),
+        ("NBSP で区切ったタグの形の中のリンク", '[外 <span title="[内](../README.md)">注</span>](missing.md)', ""),
         # ラベルの中のタグは、区切りの判定からは除くが、ラベルの文字として定義と照合する（定義のラベルもタグを含む）
         ("ラベルにタグを含む省略形の参照", "[a <b>x</b>][]\n\n[a <b>x</b>]: missing.md", "missing.md"),
         ("ラベルにタグを含む参照", "[例][a <b>x</b>]\n\n[a <b>x</b>]: missing.md", "missing.md"),

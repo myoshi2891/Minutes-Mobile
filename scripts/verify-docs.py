@@ -97,11 +97,15 @@ CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 BACKTICK_RUN = re.compile(r"`+")
 # インラインの HTML の開始タグ・終了タグ（CommonMark の raw HTML。属性は行をまたいでよい）。mask_code_spans が 1 つの塊として
 # 読み、属性の中の「[」「]」「`」をリンクの括弧・コードの区切りにしない
+# タグの中の空白は CommonMark の規則（空白・タブと、高々 1 つの行末）だけ。Python の \s は全角空白・NBSP なども含むので使わない
+HTML_SPACE = r"[ \t]*(?:(?:\r\n|\r|\n)[ \t]*)?"  # 省略できる空白
+HTML_SPACE_REQUIRED = r"(?:[ \t]+(?:(?:\r\n|\r|\n)[ \t]*)?|(?:\r\n|\r|\n)[ \t]*)"  # 1 文字以上の空白
 RAW_HTML_TAG = re.compile(
     r"<[A-Za-z][A-Za-z0-9-]*"
-    r"(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:[^\s\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*"
-    r"\s*/?>"
-    r"|</[A-Za-z][A-Za-z0-9-]*\s*>")
+    r"(?:" + HTML_SPACE_REQUIRED + r"[A-Za-z_:][A-Za-z0-9_.:-]*"
+    r"(?:" + HTML_SPACE + r"=" + HTML_SPACE + r"(?:[^ \t\n\r\f\v\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*"
+    + HTML_SPACE + r"/?>"
+    r"|</[A-Za-z][A-Za-z0-9-]*" + HTML_SPACE + r">")
 DETAILED_MAPPING = "要件 ID ↔ テスト"
 # 対応表で検査・試験を書く列の見出しに含まれる語
 TEST_COLUMN_WORDS = ("試験", "検査", "テスト")
