@@ -1374,6 +1374,12 @@ class Checker:
             # コメントを開いた行を囲む、引用の中の箇条書きの項目の本文の位置（印を除いた本文での位置。項目の外なら 0）。
             # 同じ深さの引用の行で、この位置より浅い本文（同じ深さの次の項目など）は項目を出ており、HTML のブロックは終わる
             quoted_comment_inner_item = 0
+            # 引用の深さごとの箇条書きの判定（深さ k の判定には、k 個の印を除いた本文を渡す）。quoted_code は段落が始まる行で
+            # 深さが変わると始め直すので、深い引用に入ると途中の深さの項目を忘れる。途中の深さの項目の境界はこちらで持つ
+            level_codes: Dict[int, IndentedCode] = {}
+            # コメントを開いた行を囲む、途中の深さ（コメントの深さより浅い引用）の項目の本文の位置（深さ, 位置）。
+            # 同じ深さの引用の行でも、途中の深さでこの位置より浅い本文は、その項目を出ており、HTML のブロックは終わる
+            quoted_comment_outer_items: List[Tuple[int, int]] = []
             for number, line in prose_lines(text):
                 # 引用の行は、印を除いた本文で段落の続きを判定する（「> [例」「> 続き](x.md)」を 1 つの段落として読む）。
                 # 印だけの行（空の引用の行）は段落を切り、引用が深くなる（入れ子に入る）と段落を切る。浅くなる行（「>」が減る・
@@ -1392,6 +1398,14 @@ class Checker:
                 if not adjacent:
                     code.interrupt()
                     quoted_code.interrupt()
+                    for tracker in level_codes.values():
+                        tracker.interrupt()
+                # 段落が始まる行で引用が浅くなれば、それより深い引用は終わっている（怠惰な続きの行では終わらない）
+                if starts:
+                    for level in [level for level in level_codes if level > depth]:
+                        del level_codes[level]
+                for level in range(1, depth + 1):
+                    level_codes.setdefault(level, IndentedCode()).is_code(quote_prefix(line, level)[1])
                 previous = number
                 continued = False
                 if quoted_comment is not None and quoted_comment_item:
@@ -1406,6 +1420,14 @@ class Checker:
                     inner = content.expandtabs(4)
                     if inner.strip() and len(inner) - len(inner.lstrip(" ")) < quoted_comment_inner_item:
                         quoted_comment = None
+                # 途中の深さの項目も同じく、その深さの印だけを除いた本文の字下げで、項目を出たかを判定する
+                # （「> - 項目」「>   > <!-- 注」「> > [例](x.md)」の 3 行目は、深さ 2 のままでも深さ 1 の項目の外）
+                if quoted_comment is not None and depth >= quoted_comment:
+                    for level, at in quoted_comment_outer_items:
+                        outer = quote_prefix(line, level)[1].expandtabs(4)
+                        if outer.strip() and len(outer) - len(outer.lstrip(" ")) < at:
+                            quoted_comment = None
+                            break
                 if quoted_comment is not None:
                     # 同じ引用の中で続く行（深さが浅くならず、間に別のブロックがない）はコメントの中。閉じる印のある行も
                     # 全体が HTML のブロックなので確かめない。引用が終われば、コメントも終わる
@@ -1437,6 +1459,12 @@ class Checker:
                         quoted_comment_item = code.base(len(expanded) - len(expanded.lstrip(" ")))
                         inner = body.expandtabs(4)
                         quoted_comment_inner_item = quoted_code.base(len(inner) - len(inner.lstrip(" ")))
+                        quoted_comment_outer_items = []
+                        for level in range(1, depth):
+                            outer = quote_prefix(line, level)[1].expandtabs(4)
+                            at = level_codes[level].base(len(outer) - len(outer.lstrip(" ")))
+                            if at:
+                                quoted_comment_outer_items.append((level, at))
                     code.interrupt()
                     quoted_code.interrupt()
                     continue
