@@ -331,13 +331,14 @@ public struct MeetingDocument: Equatable, Sendable, Codable {
     /// 意図が残っている間の書き換えは、ほかの理由のものも意図を含める。起動時は §9 の照合 a2 で解決する
     public var finalizationIntent: FinalizationIntentRecord?
     public var gaps: [GapRecord]
-    /// 開始位置が未確定の割り込みの記録（空白区間を開いたら、同じ書き換えで gaps の件に置き換える。recording.md §5.4）
-    public var pendingInterruption: PendingInterruptionRecord?
+    /// 開始位置が未確定の割り込みの記録（依頼の順。識別子ごとに、その空白区間を足す同じ書き換えで除く。recording.md §5.4）。
+    /// 後の記録で先の記録を置き換えない（先の記録の空白区間がまだ保存されていなければ、置き換えると記録が失われる）
+    public var pendingInterruptions: [PendingInterruptionRecord]
     public var routes: [RouteRecord]
     public var unsavedChunks: [UnsavedChunkRecord]
     public var quarantinedSequences: [ChunkSequence]
     /// 承認前の、長さが不明な欠落（interruption_drain。§9 の照合 g が作る。基本設計 §8）。DB には置かず
-    /// （pendingInterruption と同じ）、起動時の照合で保存の actor の状態に読み込む。例外確定で lossRecord へ移す
+    /// （pendingInterruptions と同じ）、起動時の照合で保存の actor の状態に読み込む。例外確定で lossRecord へ移す
     public var unknownLengthLosses: [UnknownLengthLossRecord]
     public var transcription: TranscriptionRecord
     public var updatedAt: Timestamp
@@ -482,7 +483,7 @@ public struct MeetingDocument: Equatable, Sendable, Codable {
 | 経路 | 種別・sample rate・チャンネル数・理由だけ。機器の名前は持たない（[recording.md](recording.md) §8） |
 | 未保存の記録 | 元の範囲（`original`）は書き換えない。救済済みのサンプル数（`salvagedCount`）を並べて持つ（§9） |
 | 文字起こし | 現在の版・現在の実行番号・失敗区間の再試行の実行番号（[transcription.md](transcription.md) §7） |
-| 割り込みの記録 | `pendingInterruption` は 1 件だけ持つ。保存の actor は、`recordPendingInterruption` の依頼を届いた順に処理し、後の依頼で置き換える。録音パイプラインは依頼を 1 本の順序つきの経路で渡す（1 つの消費側が順に `await` する。依頼ごとに独立した `Task` を作らない）ので、届いた順は依頼した順である（[recording.md](recording.md) §5.4 の「書く時点」と同じ規則） |
+| 割り込みの記録 | `pendingInterruptions` は、空白区間がまだ保存されていない記録を依頼の順に並べて持つ（識別子は重複しない）。保存の actor は、`recordPendingInterruption` の依頼を届いた順に処理し、列の末尾に足す。**後の依頼で先の記録を置き換えない。** 記録を列から除くのは、同じ識別子の空白区間を足す（または再構築の空白区間に関連付ける）書き換えの中だけで、記録の削除と空白区間が 1 つの `meeting.json` の置き換えで同時に永続化される（空白区間がまだ永続化されていない記録は列に残る）。録音パイプラインは依頼を 1 本の順序つきの経路で渡す（1 つの消費側が順に `await` する。依頼ごとに独立した `Task` を作らない）ので、届いた順は依頼した順である（[recording.md](recording.md) §5.4 の「書く時点」と同じ規則）。1 件の `pendingInterruption` から列に変えたのは 2026-12-03 で、実装前で版 1 のファイルはまだないので、形式の版は上げずに版 1 の定義を変えた |
 | 書き方 | 欄の順序を固定して符号化し（`PersistedJSON.encode`）、世代ごとの一時ファイル（`meeting.json.g{世代 10 桁}.tmp`）に書いて媒体まで同期してから、公開の文脈が世代の順序を確かめて rename で置き換える（§5.1 の「`meeting.json` の世代」。`FileSystem.replaceAtomically` は使わない。§4.1） |
 | 読み方 | `PersistedJSON.decode` の後に `validated()` を呼ぶ。欄ごとの型（会議 ID・連番・状態・日時・範囲）は復号の時点で検証し、`validated()` が欄をまたぐ整合（形式の版、タイトルの長さと制御文字、空白区間の位置が総サンプル数の中にあること、番号の重複）を見る |
 | 検証に通らない | `PersistedDataError` を返す。会議は「読めない会議」として一覧に出し、ファイルは削除も上書きもしない（TST-RCV-04。[architecture.md](architecture.md) §8.2 の `unreadable_meeting`） |
@@ -528,7 +529,7 @@ public struct MeetingDocument: Equatable, Sendable, Codable {
 | 表 | 補足 |
 | --- | --- |
 | `meetings` | `waiting_reason` は文字起こしを待っている理由（[transcription.md](transcription.md) §8）。値 `rebuild_hold` は DB の作り直しの保留（基本設計 §3.1・§8 の手順 2）で、§9 の照合 a が付け、外すのは利用者の再開の指示だけである（[transcription.md](transcription.md) §8.1）。開始条件の評価はこの値を上書きしない。`deletion_requested_at` が DB の中の墓標（§10）。`protection_state` は §8 |
-| `audio_chunks` | `sha256` は保存時の値（ハッシュの記録と同じ値）。隔離した書きかけ（`quarantined`）の行は `sha256` が `NULL`、サンプル数が 0。`vad_permille` は VAD の割合を 1,000 倍した整数。`start_sample` が `NULL` の行は開始位置が不明で、`file_state` は `invalid` である（DB に行のない WAV を、開始サンプルを読めるハッシュの記録なしで復旧が登録した行。§9 の照合 d）。総サンプル数の計算に使わない |
+| `audio_chunks` | `sha256` は保存時の値（ハッシュの記録と同じ値）。隔離した書きかけ（`quarantined`）の行は `sha256` が `NULL`、サンプル数が 0。`vad_permille` は VAD の割合を 1,000 倍した整数。`start_sample` が `NULL` の行は開始位置が不明で、登録の時点の `file_state` は `invalid` である（DB に行のない WAV を、開始サンプルを読めるハッシュの記録なしで復旧が登録した行。§9 の照合 d）。**その後の起動で WAV がなくなっていれば、照合 e が `start_sample` を `NULL` のまま `file_state` を `missing` にする**（位置の分からない録音のファイルが失われた状態。開始位置を推定で埋めず、`sample_count` は登録の時の値を残す）。行を消さないので、位置の分からない録音があったことと、そのファイルが失われたことの両方が残る。どちらの状態も総サンプル数の計算に使わない |
 | `chunk_conflicts` | `kind` は `different_content`（同じ連番で内容の異なる Chunk）・`record_mismatch`（既存のハッシュの記録と合わない。SHA-256 が同じで開始サンプルだけが違う場合を含む。§4.4）・`record_unreadable`（既存の記録が読めない）・`record_missing`（正式名の WAV があり、記録がない）。主キーにより、同じ競合を何度記録しても 1 行である |
 | `unsaved_chunks` | 書き込めずにメモリへ保持した Chunk（§7）。保存に成功したら、Chunk の登録と同じ取引で消す。`attempt_no` は actor がその記録の書き込みごとに発行する試行の連番で、範囲の更新は `INSERT … ON CONFLICT DO UPDATE … WHERE excluded.attempt_no > unsaved_chunks.attempt_no` で行う（後から完了した古い試行が、新しい範囲を戻さない。§5.1）。**登録で行を消した後も古い試行を拒否するため、書き込みは `INSERT … SELECT … WHERE NOT EXISTS (SELECT 1 FROM audio_chunks WHERE meeting_id = ?1 AND sequence_no = ?2)` の形にし、同じ取引の中で、その連番の `audio_chunks` の行（登録と同じ取引で作られ、消えない境界）があれば書かない** |
 | `route_events`・`loss_entries` | 番号（`event_no`・`entry_no`）は `meeting.json` の配列の位置。作り直しても同じ行になる。長さが不明な欠落（`interruption_drain`）の行は、`sequence_no` に欠落の直後に来る Chunk の連番（`UnknownLengthLossRecord.followingSequence`）を入れ、範囲を `NULL` にする |
@@ -1628,7 +1629,7 @@ public protocol ProtectionCoordinating: Sendable {
 | 2 | DB を開く。壊れていれば退避して作り直す | §3.5。作り直した・`db/rebuild-pending` が残っている場合は、手順 4 の対象を全会議にする |
 | 3 | 削除の続きを行う | `tombstones/` の記録と、DB の墓標のある会議（§10 の手順 2 から）。**照合より先に行う** |
 | 4 | 会議を照合する | 下の「照合」。DB の状態が `finalized`・`transcribing`・`transcribed` の会議は、DB が壊れていない通常の起動でも、状態と確定の記録を DB と `meeting.json` で比べ、どちらかが食い違えば、DB の状態と確定の記録（`meetings.finalization_mode`・`finalized_at`・`finalization_attempt_id` から作る `finalization`）を、1 回の書き換え（§5.1 の新しい世代の原子的な置き換え）で `meeting.json` に書き直す。状態だけを書き直して `finalization` を欠いた・古いままにしない（後で DB を作り直すと、`meeting.json` の `finalization` から確定の方式と日時を戻すため。§3.1）（例: DB が `finalized`・`meeting.json` が `transcribing`。文字起こしの開始が失われた会議で、ジョブを作らず、文字起こしを始めない。基本設計 §13 の「開始が失われた会議の状態の書き直し」）。ほかの照合（Chunk など）は行わない。DB を作り直した会議では、加えて版のファイルの索引を戻す（照合の h） |
-| 5 | `recording` のまま残っていた会議を `stop_requested` にする | 事象 `stopRequested`。理由は、長さと終了時刻が「不明」で再開しなかった空白区間（照合の g が閉じたもの。`pendingInterruption` から作ったものを含む）が永続データにあれば `interruption_unresumed`、なければ `terminated`（手順 4 と 5 の間で落ちても、次の起動で同じ理由になる）。検出時刻は起動の時刻 |
+| 5 | `recording` のまま残っていた会議を `stop_requested` にする | 事象 `stopRequested`。理由は、長さと終了時刻が「不明」で再開しなかった空白区間（照合の g が閉じたもの。`pendingInterruptions` から作ったものを含む）が永続データにあれば `interruption_unresumed`、なければ `terminated`（手順 4 と 5 の間で落ちても、次の起動で同じ理由になる）。検出時刻は起動の時刻 |
 | 6 | `stop_requested`・`finalizing` の会議の Barrier を評価し、通れば `finalized` にする | §6.2 の手順 3〜5（メモリ上の未保存は 0 件）。通らなければ確定待ちとして残す。`finalizing` のまま残っていた会議は、先に `barrierFailed` で `stop_requested` に戻してから評価する |
 | 7 | `processing` のジョブを回収し、`transcribing` の会議の不足したジョブを作る。作り直しの保留（`rebuild_hold`）のある会議はジョブを作らず、実行もしない | [transcription.md](transcription.md) §5.4 |
 | 8 | 書き出しの一時ファイルを削除する | [export.md](export.md) §6 |
@@ -1647,11 +1648,11 @@ public protocol ProtectionCoordinating: Sendable {
 | b | `mic/` を一覧する。`{連番}.sha256.json.tmp` と、会議ディレクトリの `meeting.json.g*.tmp`（§5.1）は削除する（記録として扱わない）。`{連番}.wav.part.new` は削除しない（c で扱う） |
 | c | 先に、会議の `quarantine/` の `part-{連番}.wav.part` を一覧し、その連番の行が DB にないものを `quarantined` として登録し、`meeting.json` の `quarantinedSequences` にない連番を足す（DB を作り直した場合と、前の復旧が隔離の rename の後・登録の前に終わった場合の両方。行がある連番は変えない）。そのうえで、書きかけ（`{連番}.wav.part`）を、連番の小さい順に救済する（下の「書きかけの救済」）。段階 3 の再試行の書きかけ（`{連番}.wav.part.new`。§4.4 の `completePart`）が残っている連番は、救済の前に基本設計 §8 の「段階 3 の再試行の書きかけ」の行のとおり `.part` と突き合わせ、救済に使う 1 つを `.part` に決める（選ばなかった方は、先頭が一致すれば消し、一致しなければ競合の版として隔離する）。どちらも Barrier の評価（手順 6）より前に行うので、隔離した連番を欠いたまま確定しない |
 | d | 正式名のファイルがあり DB に行がないものを、検査（§6.1 の順 2〜5）のうえで登録する。**開始サンプルは、同じ連番のハッシュの記録の `startSample` を使う**（§3.2。前の Chunk のファイルから求めない）。記録がない・読めない・`startSample` を持たない場合は、開始位置を不明（`start_sample` が `NULL`）として `invalid` で登録し（`register` とは別の入口 `ChunkTable.registerWithUnknownStart`: 1 取引で、`start_sample` を `NULL`・`file_state` を `invalid` にして行を作り、`total_samples` を更新しない。`ChunkRow.startSample` は seal の経路では常に分かっているので、`register` は変えない）、その連番を「位置の分からない録音」として復旧の結果に数え（[ui.md](ui.md) §4.7）、Barrier の不成立の理由にする（位置を推定しない）。DB を作り直した場合は、WAV のない連番もハッシュの記録があれば、記録の開始サンプルとサンプル数で行を作って `missing` にする（記録は WAV と別のファイルなので、WAV が失われても失われた音声の位置を示せる） |
-| e | DB に行がありファイルがないものを `missing` にする |
+| e | DB に行がありファイルがないものを `missing` にする。`start_sample` が `NULL` の行（d で登録した位置の分からない録音）も同じく `missing` にし、`start_sample` は `NULL` のまま残す（§3.3 の `audio_chunks` の行。「位置が分からず、ファイルもない」状態） |
 | f | 未保存の記録を突き合わせる（下の「未保存の記録」） |
-| g | `meeting.json` に割り込みの記録（`pendingInterruption`。§3.1）があれば、先に [recording.md](recording.md) §5.4 の「起動時の復旧での扱い」で空白区間に置き換える（同じ識別子の空白区間がなければ、基本設計 §8 の「開始位置が未確定の割り込みの記録」の規則で、c〜f の後の音声の末尾に開いた空白区間と長さが不明の欠落 `interruption_drain` を作る。欠落は `meeting.json` の `unknownLengthLosses` に、割り込みの記録の識別子で 1 件だけ書く（あれば足さない）。あれば記録だけを除く）。そのうえで、開いたままの空白区間を閉じる: 長さと終了時刻を「不明」（`null`）、再開を「いいえ」にする（基本設計 §8）。単調時計の値はプロセスをまたいで比べられないので、推定値で埋めない（[architecture.md](architecture.md) §6.2） |
+| g | `meeting.json` に割り込みの記録（`pendingInterruptions`。§3.1）があれば、先に列の順に 1 件ずつ、[recording.md](recording.md) §5.4 の「起動時の復旧での扱い」で空白区間に置き換える（同じ識別子の空白区間がなければ、基本設計 §8 の「開始位置が未確定の割り込みの記録」の規則で、c〜f の後の音声の末尾に開いた空白区間と長さが不明の欠落 `interruption_drain` を作る。欠落は `meeting.json` の `unknownLengthLosses` に、割り込みの記録の識別子で 1 件だけ書く（あれば足さない）。あれば記録だけを除く）。そのうえで、開いたままの空白区間を閉じる: 長さと終了時刻を「不明」（`null`）、再開を「いいえ」にする（基本設計 §8）。単調時計の値はプロセスをまたいで比べられないので、推定値で埋めない（[architecture.md](architecture.md) §6.2） |
 | h | 版の索引を戻す: DB を作り直した会議で、`transcript/` の版のファイル（`v{版}.json`）ごとに、`transcript_versions` の行をハッシュの記録（`v{版}.sha256.json`）から作る。記録の値と版のファイルから計算し直した値が合わなければ完全性を `corrupt`、記録がない・読めない・版の番号が合わなければ `invalid` にする（計算し直した値を記録として採用しない。[transcription.md](transcription.md) §6.3）。`meetings.current_version` は `meeting.json` の現在の版を使う。一時ファイル（`v{版}.json.tmp` など）は行にしない |
-| i | 音声が 1 サンプルもなく、会議の `quarantine/` が空で、未保存の記録も、Chunk の行（`missing`・`invalid` を含む。d で作った行も数える）も、ハッシュの記録（`mic/{連番}.sha256.json`）も、**欠落の記録（`lossRecord` と、長さが不明な欠落 `unknownLengthLosses`。g が `pendingInterruption` から作ったものを含む）**もない会議を削除する（§10 の手順で。件数だけ記録する）。隔離したデータ・未保存の記録・Chunk の行・ハッシュの記録・欠落の記録のどれかがあれば、削除せず一覧に残し（Chunk も未保存の記録もなく、長さが不明な欠落だけがある会議も、確定待ち（`stop_requested`）で残して欠落の承認を求める。基本設計 §8）、Chunk の行とハッシュの記録が示す欠落（WAV のない連番は `missing` の行として。d）を Barrier へ渡す（失われた音声の位置を示す記録を、会議ごと消さない） |
+| i | 音声が 1 サンプルもなく、会議の `quarantine/` が空で、未保存の記録も、Chunk の行（`missing`・`invalid` を含む。d で作った行も数える）も、ハッシュの記録（`mic/{連番}.sha256.json`）も、**欠落の記録（`lossRecord` と、長さが不明な欠落 `unknownLengthLosses`。g が `pendingInterruptions` から作ったものを含む）**もない会議を削除する（§10 の手順で。件数だけ記録する）。隔離したデータ・未保存の記録・Chunk の行・ハッシュの記録・欠落の記録のどれかがあれば、削除せず一覧に残し（Chunk も未保存の記録もなく、長さが不明な欠落だけがある会議も、確定待ち（`stop_requested`）で残して欠落の承認を求める。基本設計 §8）、Chunk の行とハッシュの記録が示す欠落（WAV のない連番は `missing` の行として。d）を Barrier へ渡す（失われた音声の位置を示す記録を、会議ごと消さない） |
 
 **書きかけの救済**（FR-RCV-02）は、ファイルの長さだけから計画を決める。
 

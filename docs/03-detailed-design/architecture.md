@@ -954,7 +954,7 @@ public enum RecordingIssue: Equatable, Sendable {
 | 書き出し前のハッシュ不一致 | `export_integrity_warning` | 録音の一部が保存時と異なる |
 | `ExportFailure` の録音中・削除中・上限超過・範囲の不整合 | `export_unavailable` | 書き出しを始めていないので、アプリの中の録音は変わっていない（欠落のある会議でも起きるので、「録音は無事」と言わない） |
 | `ExportFailure.unknownLengthLoss` | `export_audio_missing` | 「録音は無事」と言わない。長さの分からない欠落があり、連結した録音にできない。その部分の音声は失われている。録音一式なら書き出せる |
-| `ExportFailure.unknownChunkPosition` | `export_audio_position_unknown` | 「録音は無事」と言わない。会議の中の位置が分からない録音があり、連結した録音にできない（その録音のファイルは残っている）。録音一式なら書き出せる |
+| `ExportFailure.unknownChunkPosition` | `export_audio_position_unknown` | 「録音は無事」と言わない。会議の中の位置が分からない録音があり、連結した録音にできない。その録音のファイルが残っているとは言わない（ファイルが失われた位置の分からない録音もある。[storage.md](storage.md) §3.3 の `audio_chunks`）。録音一式なら書き出せる（ファイルが残っているものは入り、失われたものは目録の欠落に載る） |
 | `ExportFailure.cancelled`・`storage` | `export_failed` | 録音の無事を言わない（欠落のある会議でも起きる）。書き出しの失敗・中止で、アプリの中の録音と文字起こしは書き出しの前から変わっていない |
 | 削除の完了を確認できない | `deletion_incomplete` | 次の起動で続きを行う |
 
