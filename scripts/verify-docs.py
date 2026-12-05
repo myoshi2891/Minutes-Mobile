@@ -788,7 +788,8 @@ def mask_code_spans(text: str, keep_tags: bool = False) -> str:
 
 
 def link_destinations(line: str, openers: Optional[List[Opener]] = None,
-                      following: Sequence[str] = ()) -> Tuple[List[str], List[Opener], List[str]]:
+                      following: Sequence[str] = (),
+                      tagged: Optional[Sequence[str]] = None) -> Tuple[List[str], List[Opener], List[str]]:
     """行の中のインラインのリンクのリンク先と、行末で開いたままの「[」と、リンク先とタイトルの中を空白にした行（following を含む）を返す。
 
     following は同じ段落の続きの行。この行で始まったリンクのタイトルと閉じる「)」は続きの行にも書ける（GFM と同じ）。
@@ -800,10 +801,16 @@ def link_destinations(line: str, openers: Optional[List[Opener]] = None,
     始まりとする（「\\[例](missing.md)」はリンクにならない）。リンクの文は同じ段落の中で行をまたげるので、前の行から
     開いたままの「[」を openers で受け取る。リンクの中にリンクは入らないので、画像でないリンクが成立したら、それを囲む画像でない
     「[」はリンクの始まりにしない（画像を含むリンクは成立する。CommonMark と同じ）。リンク先は山括弧で囲んだもの（<…>）か、空白を含まず括弧の対が
-    とれたもの（design(v2).md の「)」をリンクの終わりと取り違えない。CommonMark と同じ）。その後にタイトルを書ける。"""
+    とれたもの（design(v2).md の「)」をリンクの終わりと取り違えない。CommonMark と同じ）。その後にタイトルを書ける。
+
+    tagged は line と following の、タグを残した版（mask_code_spans の keep_tags。位置は同じ）。渡されれば、リンク先とタイトルは
+    タグを残した文でも同じ位置で成立する場合だけ成立とする（タグを空白にすると、「[例](x.md <b>)」のようにタグの位置が空白になって
+    成立しないリンクが成立して見える。成立するリンクの「(」〜「)」は mask_code_spans がタグを含めてそのまま残すので、両者は一致する）。
+    「[」「]」とコードの区切りの判定は、これまでどおりタグを空白にした文で行う。"""
     found: List[str] = []
     stack = list(openers or [])
     text = "\n".join([line, *following])
+    original = "\n".join(tagged) if tagged is not None else text
     rest = text
     position = 0
     previous = ""  # 直前に読んだ文字（エスケープは「\\」と続く文字を 1 回で読むので、エスケープした「!」は残らない）
@@ -819,6 +826,10 @@ def link_destinations(line: str, openers: Optional[List[Opener]] = None,
         if not opener.active:
             continue
         tail = inline_link_tail(text, position)
+        if tail is not None and original is not text:
+            check = inline_link_tail(original, position)
+            if check is None or check[1] != tail[1]:
+                tail = None
         if tail is not None:
             destination, at = tail
             found.append(destination)
@@ -1530,7 +1541,8 @@ class Checker:
                         if not joined:
                             break
                         pending.append(later)
-                targets, openers, (line, *pending) = link_destinations(line, openers, pending)
+                targets, openers, (line, *pending) = link_destinations(line, openers, pending,
+                                                                       tagged[at:at + 1 + len(pending)])
                 original = tagged[at]
 
                 def label_at(found: "re.Match[str]", group: int) -> str:
