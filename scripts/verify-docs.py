@@ -1404,8 +1404,6 @@ class Checker:
                 if starts:
                     for level in [level for level in level_codes if level > depth]:
                         del level_codes[level]
-                for level in range(1, depth + 1):
-                    level_codes.setdefault(level, IndentedCode()).is_code(quote_prefix(line, level)[1])
                 previous = number
                 continued = False
                 if quoted_comment is not None and quoted_comment_item:
@@ -1436,8 +1434,16 @@ class Checker:
                             quoted_comment = None
                         code.interrupt()
                         quoted_code.interrupt()
+                        # コメントの中身は、途中の深さの項目として数えない（箇条書きの形の行を項目にすると、後のコメントが
+                        # その偽の項目の中で開いたことになる）。項目の境界の判定は、開いた行で控えた位置で行う
+                        for tracker in level_codes.values():
+                            tracker.interrupt()
                         continue
                     quoted_comment = None
+                # 途中の深さの項目の判定を進める（コメントの中身の行は上で除いた。コメントを開いた行・引用の中のフェンス・
+                # 字下げしたコードの行は、これまでどおり数える）
+                for level in range(1, depth + 1):
+                    level_codes.setdefault(level, IndentedCode()).is_code(quote_prefix(line, level)[1])
                 # 引用の中のコードフェンスの行はリンクとして確かめない（言語の指定は上で確かめた）
                 if number in quoted:
                     code.interrupt()
