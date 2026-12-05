@@ -5,7 +5,7 @@
 | 版 | 1.0（初版） |
 | 作成日 | 2026-12-02 |
 | 満たす要件 ID | SEC-LOG-01、SEC-NET-05、SEC-SUP-01・02、TST-CI-03 |
-| 位置づけ | [dev-environment.md](dev-environment.md) の分冊。本冊と分冊 [dev-environment-scripts.md](dev-environment-scripts.md) が 2,000 行の上限（[../README.md](../README.md) §3）を超えないよう、`.swiftlint.yml` の全文のコード片だけを置く。設計の説明・セキュリティ・テスト観点・申し送りの解決は本冊にある |
+| 位置づけ | [dev-environment.md](dev-environment.md) の分冊。本冊と分冊 [dev-environment-scripts.md](dev-environment-scripts.md) が 2,000 行の上限（[../README.md](../README.md) §2）を超えないよう、`.swiftlint.yml` の全文のコード片だけを置く。設計の説明・セキュリティ・テスト観点・申し送りの解決は本冊にある |
 
 `scripts/verify-docs.py` は、対応する基本設計の名前に `-<名前>` を付けた文書（本書）を分冊として扱い、各節の冒頭の「満たす要件:」とコード片の照合だけを求める（[dev-environment.md](dev-environment.md) §10）。コード片は `scripts/verify-docs.py --update-snippets` で実ファイルから書き直す。
 
