@@ -281,8 +281,8 @@ def strip_quote(line: str, limit: Optional[int] = None) -> Tuple[int, str]:
     return depth, line
 
 
-def quoted_fences(text: str) -> Iterator[Tuple[int, Optional[str]]]:
-    """引用の中のコードフェンスの行を（行番号, 開いた行なら情報文字列・本文と閉じる行なら None）で返す
+def quoted_fence_lines(text: str) -> Iterator[Tuple[int, Optional[str], bool]]:
+    """引用の中のコードフェンスの行を（行番号, 開いた行なら情報文字列・本文と閉じる行なら None, 開く・閉じる区切りの行か）で返す
     （ふつうのフェンス・コメント・<pre> の中の行は見ない）。
 
     開いたときと同じ深さの引用が続く間だけ、閉じるフェンスまでを中の行とする（引用が終わればフェンスも終わる。CommonMark）。
@@ -295,16 +295,23 @@ def quoted_fences(text: str) -> Iterator[Tuple[int, Optional[str]]]:
         if current is not None:
             depth, content = strip_quote(line, current[0])
             if depth == current[0]:
-                if fence_closes(content, current[1]):
+                closes = fence_closes(content, current[1])
+                if closes:
                     current = None
-                yield number, None
+                yield number, None, closes
                 continue
             current = None
         depth, content = strip_quote(line)
         opened = fence_open(content) if depth else None
         if opened:
             current = (depth, opened[0])
-            yield number, opened[1]
+            yield number, opened[1], True
+
+
+def quoted_fences(text: str) -> Iterator[Tuple[int, Optional[str]]]:
+    """引用の中のコードフェンスの行を（行番号, 開いた行なら情報文字列・本文と閉じる行なら None）で返す（quoted_fence_lines）。"""
+    for number, info, _ in quoted_fence_lines(text):
+        yield number, info
 
 
 # 箇条書きの項目の始まり（字下げ・印・印の後の空白）と、段落を終わらせる行（ATX の見出し・下線の見出し・区切りの線）
@@ -1330,6 +1337,8 @@ class Checker:
                     self.error(name, "コードフェンスが閉じていない", number)
             # 引用の中のフェンスは、言語の指定だけを確かめる（閉じていなくても、引用の終わりで終わる）
             quoted = dict(quoted_fences(text))
+            # 引用の中のフェンスの中身の行（開く・閉じる区切りの行を除く）。途中の深さの項目の判定に渡さない
+            quoted_contents = {number for number, _, delimiter in quoted_fence_lines(text) if not delimiter}
             for number, info in quoted.items():
                 if info == "":
                     self.error(name, "コードフェンスに言語の指定がない（引用の中）", number)
@@ -1440,10 +1449,13 @@ class Checker:
                             tracker.interrupt()
                         continue
                     quoted_comment = None
-                # 途中の深さの項目の判定を進める（コメントの中身の行は上で除いた。コメントを開いた行・引用の中のフェンス・
-                # 字下げしたコードの行は、これまでどおり数える）
+                # 途中の深さの項目の判定を進める（コメントの中身の行は上で除いた。引用の中のフェンスの中身の行も、箇条書きの
+                # 形でも項目として数えない。コメントを開いた行・フェンスの開く・閉じる区切りの行・字下げしたコードの行は、
+                # これまでどおり数える）
                 for level in range(1, depth + 1):
-                    level_codes.setdefault(level, IndentedCode()).is_code(quote_prefix(line, level)[1])
+                    tracker = level_codes.setdefault(level, IndentedCode())
+                    if number not in quoted_contents:
+                        tracker.is_code(quote_prefix(line, level)[1])
                 # 引用の中のコードフェンスの行はリンクとして確かめない（言語の指定は上で確かめた）
                 if number in quoted:
                     code.interrupt()
@@ -1464,7 +1476,9 @@ class Checker:
                         expanded = line.expandtabs(4)
                         quoted_comment_item = code.base(len(expanded) - len(expanded.lstrip(" ")))
                         inner = body.expandtabs(4)
-                        quoted_comment_inner_item = quoted_code.base(len(inner) - len(inner.lstrip(" ")))
+                        # 囲む項目は、深さごとの判定（level_codes）で引く。quoted_code は段落が始まる行で深さが変わると
+                        # 始め直すので、深い引用から戻った後では、同じ深さの項目を忘れている
+                        quoted_comment_inner_item = level_codes[depth].base(len(inner) - len(inner.lstrip(" ")))
                         quoted_comment_outer_items = []
                         for level in range(1, depth):
                             outer = quote_prefix(line, level)[1].expandtabs(4)
