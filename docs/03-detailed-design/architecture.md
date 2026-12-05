@@ -952,6 +952,7 @@ public enum RecordingIssue: Equatable, Sendable {
 | 版のファイルの照合の失敗・`ExportFailure.transcriptVersionRejected` | `transcript_version_rejected` | 版のファイルが使えないことは、録音を変えない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない）。再文字起こしで作り直せる |
 | `ExportFailure.insufficientSpace` | `export_insufficient_space` | 書き出しを始めていないので、アプリの中の録音は変わっていない（欠落のある会議でも起きるので、「録音は無事」と言わない） |
 | 書き出し前のハッシュ不一致 | `export_integrity_warning` | 録音の一部が保存時と異なる |
+| 録音一式の書き込みで、検証の後に中身が変わった Chunk（[export.md](export.md) §3.1 の手順 9） | `export_changed_during_export` | 「録音は無事」と言わない。検証の後・書き込みまでに録音の一部が変わった。書き出したファイルには変わった後の内容が入り、目録に印を付けた。共有するかを選べる |
 | `ExportFailure` の録音中・削除中・上限超過・範囲の不整合 | `export_unavailable` | 書き出しを始めていないので、アプリの中の録音は変わっていない（欠落のある会議でも起きるので、「録音は無事」と言わない） |
 | `ExportFailure.unknownLengthLoss` | `export_audio_missing` | 「録音は無事」と言わない。長さの分からない欠落があり、連結した録音にできない。その部分の音声は失われている。録音一式なら書き出せる |
 | `ExportFailure.unknownChunkPosition` | `export_audio_position_unknown` | 「録音は無事」と言わない。会議の中の位置が分からない録音があり、連結した録音にできない。その録音のファイルが残っているとは言わない（ファイルが失われた位置の分からない録音もある。[storage.md](storage.md) §3.3 の `audio_chunks`）。録音一式なら書き出せる（ファイルが残っているものは入り、失われたものは目録の欠落に載る） |
@@ -1411,7 +1412,7 @@ struct MeetingStateMachineTests {
 | --- | --- | --- |
 | 型・protocol の名称と、Package のターゲット分割を確定する | ターゲットを 7 つに分けた。注入点の protocol・本番の実装・差し替えの名前を確定した | §2・§6 |
 | 録音パイプラインを起こす合図の方式を確定する（§4） | 周期的な合図（100 ms）を非同期の列で受け取る。停止・割り込みの排出は合図を待たない | §7.2 |
-| エラー分類の列挙と、利用者向けの文言への写像を確定する（§8） | 7 つの型に分類し、30 種の問題の種類へ網羅的に写す。文言は ui.md §6 | §8 |
+| エラー分類の列挙と、利用者向けの文言への写像を確定する（§8） | 7 つの型に分類し、31 種の問題の種類へ網羅的に写す。文言は ui.md §6 | §8 |
 | 型付きログのイベント一覧と、各値の privacy 指定を確定する（BD-ARC-06） | 41 イベント。名前と欄は public、会議 ID はハッシュで伏せる | §9 |
 | 要件 ID ↔ テストの対応表を文書ごとに作る | 本書の対応表を作った。ほかの 5 文書もそれぞれ持つ | §14 |
 

@@ -476,6 +476,7 @@ public struct ProblemPresentation: Equatable, Sendable {
         case .microphoneDenied, .recordingStartFailed, .audioDropped, .storageLow, .finalizationBlocked: .warning
         case .unreadableMeeting, .partFilesQuarantined, .transcriptionSegmentFailed, .mergeFailed: .warning
         case .transcriptVersionRejected, .exportInsufficientSpace, .exportIntegrityWarning: .warning
+        case .exportChangedDuringExport: .warning
         case .exportFailed, .deletionIncomplete, .engineUnavailable, .databaseRebuiltDamaged: .warning
         case .alreadyRecording, .recoveredAfterTermination, .databaseRebuilt, .transcriptionDeferred: .notice
         case .exportAudioMissing, .exportAudioPositionUnknown: .warning
@@ -485,7 +486,7 @@ public struct ProblemPresentation: Equatable, Sendable {
 }
 ```
 
-- 問題は、種類（`ProblemKind`。30 種。[architecture.md](architecture.md) §8.2）と、差し込む数（あれば）だけで表す。**文字列を差し込めない**ので、エラーの説明文・パス・本文が画面に出る経路がない。
+- 問題は、種類（`ProblemKind`。31 種。[architecture.md](architecture.md) §8.2）と、差し込む数（あれば）だけで表す。**文字列を差し込めない**ので、エラーの説明文・パス・本文が画面に出る経路がない。
 - 3 点の文言は、種類ごとに String Catalog に 1 組だけ置く（鍵は `problem.{種類}.what`・`.safety`・`.action`）。画面ごとに文を組み立てない。
 - 重大度は 3 段階で、色・アイコン・文字（「お知らせ」「警告」「重要」）の 3 つで示す。録音が止まっている・失われうる状態（6 種）は最上位にする。
 - `severity(of:)` は `default` を書かない。問題の種類を足すと、重大度を決めるまでビルドが通らない。String Catalog に 3 つの鍵が揃っていることは、単体テストで確かめる（§11.1）。
@@ -518,6 +519,7 @@ public struct ProblemPresentation: Equatable, Sendable {
 | `transcript_version_rejected` | 警告 | この文字起こしは、保存時と内容が一致しないため表示できません | 文字起こしが使えなくても、録音は変わりません | 「再文字起こし」で作り直してください |
 | `export_insufficient_space` | 警告 | 書き出しに必要な空き容量が足りません | 書き出しを始めていないので、アプリの中の録音は変わっていません | 不要なデータを削除してから、もう一度お試しください |
 | `export_integrity_warning` | 警告 | 録音の一部（N 件）が、保存時と内容が一致しません | 一致しない部分は、内容が変わっている可能性があります。保存時と一致することを確かめた部分は無事です | このまま書き出すか、やめるかを選んでください |
+| `export_changed_during_export` | 警告 | 書き出しの途中で、録音の一部（N 件）の内容が変わりました | アプリの中の録音の一部が、確かめた後に変わっています。書き出したファイルには変わった後の内容が入り、目録に印を付けています | このまま共有するか、やめるかを選んでください |
 | `export_unavailable` | お知らせ | いまは書き出せません | 書き出しを始めていないので、アプリの中の録音は変わっていません | 録音の停止と確定の後に、もう一度お試しください |
 | `export_audio_missing` | 警告 | 連結した録音を作れません | 録音に長さの分からない欠落があるため、つなげられません。欠落した部分の音声は失われています | 「録音一式（ZIP）」で書き出してください。欠落は目録で確かめられます |
 | `export_audio_position_unknown` | 警告 | 連結した録音を作れません | 録音の一部に、会議の中のどの位置か分からないものがあるため、つなげられません。アプリの中の録音は、書き出しの前から変わっていません。位置の分からない録音のうち、ファイルが残っているものは録音一式に入れられ、ファイルが失われたものは録音一式の目録に欠落として載ります | 「録音一式（ZIP）」で書き出してください。位置の分からない録音は目録で確かめられます |
@@ -944,7 +946,7 @@ nonisolated final class UpdateChain: Sendable {
 
 | 順 | テスト | 確かめること | 要件 |
 | --- | --- | --- | --- |
-| 1 | 問題の網羅 | 30 種のすべてが、重大度と 3 つの鍵を持つ。String Catalog に 90 の鍵がすべてあり、空でない。`microphone_close_unconfirmed` が最上位になる | NFR-UX-04 |
+| 1 | 問題の網羅 | 31 種のすべてが、重大度と 3 つの鍵を持つ。String Catalog に 93 の鍵がすべてあり、空でない。`microphone_close_unconfirmed` が最上位になる | NFR-UX-04 |
 | 2 | 経過時間 | スナップショットの値から式どおりになる。中断中に変わらない。書式（`0:05`・`1:02:03`） | FR-REC-06 |
 | 3 | ロック画面の値 | 状態の写像（`capturing` → `recording`、`interrupted` → `interrupted`、`rebuilding` → `switchingInput`。`rebuilding` が `recording` にならない）。録音していない状態では `nil`。値の型に文字列がない | SEC-PLT-07、NFR-UX-03 |
 | 4 | タイトルの検証 | 改行・制御文字の除去、100 文字、空白だけ | TST-SEC-06 |
@@ -1062,7 +1064,7 @@ UI テストは、差し替えた構成でアプリを起動する（[architectu
 | --- | --- | --- |
 | 各画面の配置・文言・用語の言い換え表 | SC-01〜SC-06・SC-08〜SC-11 の配置と文言を定めた（SC-07 は export.md）。内部の用語 16 個の言い換えを定めた | §3・§4 |
 | Store ごとの状態の型と、サービスから受け取る値の型 | 9 つの Store と状態の型。録音中は `RecordingSnapshot` と `RecordingStore`。古い応答は世代番号で捨てる | §5 |
-| 問題の種類の一覧と 3 点の文言 | 30 種の重大度と、3 点の文言（初版）。鍵は `problem.{種類}.{what・safety・action}` | §6 |
+| 問題の種類の一覧と 3 点の文言 | 31 種の重大度と、3 点の文言（初版）。鍵は `problem.{種類}.{what・safety・action}` | §6 |
 | 覆いを出す条件（アプリの状態のどの変化で出すか）と、キーボードの拒否の実装 | 覆いは、シーンが前面で操作中でなくなる通知で、専用のウィンドウを出す。キーボードは、アプリのデリゲートが `.keyboard` の拡張機能だけを拒否する | §7.1・§7.2 |
 | Live Activity の状態の型と更新の頻度。停止の確認の方法（確認か長押しか） | 型は `LockScreenContent`（状態と経過時間）。更新は、状態の変化では直ちに、録音中は累積サンプル数が 30 秒分進むたび（Chunk の確定・保存の成否によらない）、中断中は注入した `Scheduler` で 30 秒ごと。古くなる時刻は最後の更新の 90 秒後。停止は確認のダイアログ | §4.3・§8 |
 | Apple Intelligence の可否を OS に問い合わせる手段（SDK で確かめ、確認日と出典を添える）と、可否の 3 状態への対応づけ | FoundationModels の `SystemLanguageModel.default.availability` を `SummaryModelAvailabilityProviding` の背後で読む（iOS 27.2 SDK の宣言で確認。2026-11-27）。`.available` → 対応、`.unavailable(.deviceNotEligible)` → 非対応、`.unavailable(.appleIntelligenceNotEnabled)`・`.unavailable(.modelNotReady)`・未知の理由 → 無効 | §4.6 |
@@ -1085,7 +1087,7 @@ UI テストは、差し替えた構成でアプリを起動する（[architectu
 | 文言（§4・§6）が利用者に伝わる | 初版 | オーナーの確認。実機試験で読みにくい文を直す |
 | アプリターゲット（既定の分離が MainActor）での Store と View のビルド | 一時の Package（同じ設定）でだけ確かめた | 画面の実装 |
 | ウィジェット拡張の見た目のコード | 書いていない（ビルドしていない） | 画面の実装の最後 |
-| 2026-11-27〜30 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`・`topProblems`、§6 の `severity(of:)` の `exportAudioMissing`・`exportAudioPositionUnknown`（12-02）、§8 の `LiveActivityPresenter` の `staleDate` と起点の維持・古い `start` を捨てる世代番号、2026-11-30 に足した `LockScreenStatus.switchingInput` と `rebuilding` の写像）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
+| 2026-11-27〜30 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`・`topProblems`、§6 の `severity(of:)` の `exportAudioMissing`・`exportAudioPositionUnknown`（12-02）・`exportChangedDuringExport`（12-05）、§8 の `LiveActivityPresenter` の `staleDate` と起点の維持・古い `start` を捨てる世代番号、2026-11-30 に足した `LockScreenStatus.switchingInput` と `rebuilding` の写像）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
 
 ---
 
