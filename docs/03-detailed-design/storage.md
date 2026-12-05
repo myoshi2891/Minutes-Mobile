@@ -331,13 +331,14 @@ public struct MeetingDocument: Equatable, Sendable, Codable {
     /// 意図が残っている間の書き換えは、ほかの理由のものも意図を含める。起動時は §9 の照合 a2 で解決する
     public var finalizationIntent: FinalizationIntentRecord?
     public var gaps: [GapRecord]
-    /// 開始位置が未確定の割り込みの記録（空白区間を開いたら、同じ書き換えで gaps の件に置き換える。recording.md §5.4）
-    public var pendingInterruption: PendingInterruptionRecord?
+    /// 開始位置が未確定の割り込みの記録（依頼の順。識別子ごとに、その空白区間を足す同じ書き換えで除く。recording.md §5.4）。
+    /// 後の記録で先の記録を置き換えない（先の記録の空白区間がまだ保存されていなければ、置き換えると記録が失われる）
+    public var pendingInterruptions: [PendingInterruptionRecord]
     public var routes: [RouteRecord]
     public var unsavedChunks: [UnsavedChunkRecord]
     public var quarantinedSequences: [ChunkSequence]
     /// 承認前の、長さが不明な欠落（interruption_drain。§9 の照合 g が作る。基本設計 §8）。DB には置かず
-    /// （pendingInterruption と同じ）、起動時の照合で保存の actor の状態に読み込む。例外確定で lossRecord へ移す
+    /// （pendingInterruptions と同じ）、起動時の照合で保存の actor の状態に読み込む。例外確定で lossRecord へ移す
     public var unknownLengthLosses: [UnknownLengthLossRecord]
     public var transcription: TranscriptionRecord
     public var updatedAt: Timestamp
@@ -386,6 +387,9 @@ public struct MeetingDocument: Equatable, Sendable, Codable {
         /// 割り込みの記録から置き換えた空白区間、または再構築の途中の割り込みの記録を関連付けた空白区間（理由は再構築のまま。
         /// recording.md §5.4）なら、その記録の識別子（それ以外は null）
         public var interruptionId: UUID?
+        /// 再構築の始まりの openGap で開いた空白区間なら、その再構築の世代（Generation の値。会議の中で一意）。それ以外は null。
+        /// 再構築の途中の割り込みの関連付けが終わる前に終了した場合に、起動時の復旧がこの値で空白区間を探す（recording.md §5.4）
+        public var rebuildGeneration: UInt64?
         /// 閉じた時刻が、バッファの届いた時刻による上限（recording.md §4.1 の「取り込みの時刻」の④）なら true。
         /// 長さと閉じた時刻は実際より長い・遅いことがあり、直後の音声と時間軸の上で重なりうる。それ以外・開いている間は null
         public var endIsArrivalBound: Bool?
@@ -397,6 +401,10 @@ public struct MeetingDocument: Equatable, Sendable, Codable {
         /// 割り込みの通知を受け取った時刻（壁時計。事象時刻）
         public var eventAt: Timestamp
         public var reason: GapReason
+        /// 再構築の途中の割り込み（recording.md §5.4）なら、関連付けを待つ再構築の空白区間の世代（GapRecord.rebuildGeneration と
+        /// 照合する）。それ以外は null。関連付けの DB の取引が確定する前に終了した場合、起動時の復旧（§9 の照合 g）は、同じ会議に
+        /// この世代の空白区間があればそれに関連付け、新しい空白区間と長さが不明な欠落を作らない
+        public var awaitedRebuildGeneration: UInt64?
     }
 
     public struct RouteRecord: Equatable, Sendable, Codable {
@@ -482,6 +490,7 @@ public struct MeetingDocument: Equatable, Sendable, Codable {
 | 経路 | 種別・sample rate・チャンネル数・理由だけ。機器の名前は持たない（[recording.md](recording.md) §8） |
 | 未保存の記録 | 元の範囲（`original`）は書き換えない。救済済みのサンプル数（`salvagedCount`）を並べて持つ（§9） |
 | 文字起こし | 現在の版・現在の実行番号・失敗区間の再試行の実行番号（[transcription.md](transcription.md) §7） |
+| 割り込みの記録 | `pendingInterruptions` は、空白区間がまだ保存されていない記録を依頼の順に並べて持つ（識別子は重複しない）。保存の actor は、`recordPendingInterruption` の依頼を届いた順に処理し、列の末尾に足す。**後の依頼で先の記録を置き換えない。** 記録を列から除くのは、同じ識別子の空白区間を足す（または再構築の空白区間に関連付ける）書き換えの中だけで、記録の削除と空白区間が 1 つの `meeting.json` の置き換えで同時に永続化される（空白区間がまだ永続化されていない記録は列に残る）。記録を足す前に、同じ識別子の空白区間の保存がすでに届いていれば、記録を足さない（空白区間が記録を表している）。再構築の空白区間への関連付けでは、記録を、待つ空白区間の世代（`awaitedRebuildGeneration`）とともに先に列に足して `meeting.json` に書き、その書き込みが済んでから DB の関連付けの取引を行い、取引が確定した後にだけ除く（[recording.md](recording.md) §5.4 の「再構築の途中の割り込み」）。録音パイプラインは依頼を 1 本の順序つきの経路で渡す（1 つの消費側が順に `await` する。依頼ごとに独立した `Task` を作らない）ので、届いた順は依頼した順である（[recording.md](recording.md) §5.4 の「書く時点」と同じ規則）。1 件の `pendingInterruption` から列に変えたのは 2026-12-03 で、実装前で版 1 のファイルはまだないので、形式の版は上げずに版 1 の定義を変えた |
 | 書き方 | 欄の順序を固定して符号化し（`PersistedJSON.encode`）、世代ごとの一時ファイル（`meeting.json.g{世代 10 桁}.tmp`）に書いて媒体まで同期してから、公開の文脈が世代の順序を確かめて rename で置き換える（§5.1 の「`meeting.json` の世代」。`FileSystem.replaceAtomically` は使わない。§4.1） |
 | 読み方 | `PersistedJSON.decode` の後に `validated()` を呼ぶ。欄ごとの型（会議 ID・連番・状態・日時・範囲）は復号の時点で検証し、`validated()` が欄をまたぐ整合（形式の版、タイトルの長さと制御文字、空白区間の位置が総サンプル数の中にあること、番号の重複）を見る |
 | 検証に通らない | `PersistedDataError` を返す。会議は「読めない会議」として一覧に出し、ファイルは削除も上書きもしない（TST-RCV-04。[architecture.md](architecture.md) §8.2 の `unreadable_meeting`） |
@@ -527,7 +536,7 @@ public struct MeetingDocument: Equatable, Sendable, Codable {
 | 表 | 補足 |
 | --- | --- |
 | `meetings` | `waiting_reason` は文字起こしを待っている理由（[transcription.md](transcription.md) §8）。値 `rebuild_hold` は DB の作り直しの保留（基本設計 §3.1・§8 の手順 2）で、§9 の照合 a が付け、外すのは利用者の再開の指示だけである（[transcription.md](transcription.md) §8.1）。開始条件の評価はこの値を上書きしない。`deletion_requested_at` が DB の中の墓標（§10）。`protection_state` は §8 |
-| `audio_chunks` | `sha256` は保存時の値（ハッシュの記録と同じ値）。隔離した書きかけ（`quarantined`）の行は `sha256` が `NULL`、サンプル数が 0。`vad_permille` は VAD の割合を 1,000 倍した整数。`start_sample` が `NULL` の行は開始位置が不明で、`file_state` は `invalid` である（DB に行のない WAV を、開始サンプルを読めるハッシュの記録なしで復旧が登録した行。§9 の照合 d）。総サンプル数の計算に使わない |
+| `audio_chunks` | `sha256` は保存時の値（ハッシュの記録と同じ値）。隔離した書きかけ（`quarantined`）の行は `sha256` が `NULL`、サンプル数が 0。`vad_permille` は VAD の割合を 1,000 倍した整数。`start_sample` が `NULL` の行は開始位置が不明で、登録の時点の `file_state` は `invalid` である（DB に行のない WAV を、開始サンプルを読めるハッシュの記録なしで復旧が登録した行。§9 の照合 d）。**その後の起動で WAV がなくなっていれば、照合 e が `start_sample` を `NULL` のまま `file_state` を `missing` にする**（位置の分からない録音のファイルが失われた状態。開始位置を推定で埋めず、`sample_count` は登録の時の値を残す）。行を消さないので、位置の分からない録音があったことと、そのファイルが失われたことの両方が残る。どちらの状態も総サンプル数の計算に使わない |
 | `chunk_conflicts` | `kind` は `different_content`（同じ連番で内容の異なる Chunk）・`record_mismatch`（既存のハッシュの記録と合わない。SHA-256 が同じで開始サンプルだけが違う場合を含む。§4.4）・`record_unreadable`（既存の記録が読めない）・`record_missing`（正式名の WAV があり、記録がない）。主キーにより、同じ競合を何度記録しても 1 行である |
 | `unsaved_chunks` | 書き込めずにメモリへ保持した Chunk（§7）。保存に成功したら、Chunk の登録と同じ取引で消す。`attempt_no` は actor がその記録の書き込みごとに発行する試行の連番で、範囲の更新は `INSERT … ON CONFLICT DO UPDATE … WHERE excluded.attempt_no > unsaved_chunks.attempt_no` で行う（後から完了した古い試行が、新しい範囲を戻さない。§5.1）。**登録で行を消した後も古い試行を拒否するため、書き込みは `INSERT … SELECT … WHERE NOT EXISTS (SELECT 1 FROM audio_chunks WHERE meeting_id = ?1 AND sequence_no = ?2)` の形にし、同じ取引の中で、その連番の `audio_chunks` の行（登録と同じ取引で作られ、消えない境界）があれば書かない** |
 | `route_events`・`loss_entries` | 番号（`event_no`・`entry_no`）は `meeting.json` の配列の位置。作り直しても同じ行になる。長さが不明な欠落（`interruption_drain`）の行は、`sequence_no` に欠落の直後に来る Chunk の連番（`UnknownLengthLossRecord.followingSequence`）を入れ、範囲を `NULL` にする |
@@ -748,7 +757,8 @@ errno から種類への写像（`ErrnoMapping`）:
 手順（`MinutesApplication`）は `MinutesStorage` を参照できないので、保存の入口は Domain の protocol として切る（[architecture.md](architecture.md) §2.1）。録音が使う入口は次の `ChunkStoring` である。
 
 ```swift
-/// 書きかけファイルの同期の周期（BD-STO-07）。追記したサンプル数で数え、タイマーを使わない（INV-08）
+/// 書きかけファイルの同期の周期（BD-STO-07）。追記したサンプル数で数え、タイマーを使わない（INV-08）。
+/// 書きかけファイル（会議と連番）ごとに 1 つ持つ（§4.4 の MeetingStore.cadences）
 public struct SyncCadence: Equatable, Sendable {
     /// 80,000 サンプル = 5 秒分（設計値）
     public let intervalSamples: Int
@@ -764,11 +774,6 @@ public struct SyncCadence: Equatable, Sendable {
         guard sinceLastSync >= intervalSamples else { return false }
         sinceLastSync = 0
         return true
-    }
-
-    /// Chunk を確定したら数え直す
-    public mutating func reset() {
-        sinceLastSync = 0
     }
 }
 
@@ -895,29 +900,75 @@ public enum SealDecision: Equatable, Sendable {
             try files.create(part, contents: WAVHeader.provisional(), stage: .createFile)
         }
         try files.append(ChunkHasher.bytes(of: samples), to: part)
-        if cadence.shouldSynchronize(afterAppending: samples.count) {
+        // 周期は書きかけファイルごとに数える（下の cadences）
+        if cadences[ChunkKey(meeting: meeting, sequence: sequence), default: SyncCadence()]
+            .shouldSynchronize(afterAppending: samples.count)
+        {
             try files.synchronize(part, durable: false)
         }
     }
 
+    /// 確定中の印の鍵（会議と連番）
+    struct ChunkKey: Hashable, Sendable {
+        let meeting: MeetingID
+        let sequence: ChunkSequence
+    }
+
+    /// 確定のファイル操作（actor の外で動く。下の ChunkFileWork）。files と同じ FileSystem を持つ
+    private let work: ChunkFileWork
+
+    /// 確定中の Chunk（会議と連番）。同じ連番の確定を重ねない（下の seal の冒頭と endSealing）
+    private var sealing: Set<ChunkKey> = []
+    private var sealWaiters: [ChunkKey: [CheckedContinuation<Void, Never>]] = [:]
+
+    /// 書きかけファイルごとの同期の周期（§4.3）。確定では、その連番の分だけを外す（下の seal）。
+    /// 1 つを共有して確定で数え直すと、古い連番の確定（重複した確定の待ち明けを含む）が、次の連番の追記で
+    /// たまった数を 0 に戻し、次の同期が約 80,000 サンプルより遅れるため
+    private var cadences: [ChunkKey: SyncCadence] = [:]
+
+    /// 削除中の会議（メモリ上の削除中の印。§10 の手順 0 で付ける）。会議ごとの発行済みの I/O の一覧（基本設計 §9）は
+    /// beginIssuedIO・endIssuedIO で出し入れし、§10 の手順 1 は一覧が空になるまで待つ
+    private var deletingMeetings: Set<MeetingID> = []
+
     /// retainingUnsavedRecord: 起動時の書きかけの救済（§9）では true。どの分岐でも同じ連番の未保存の記録を消さない
     /// （照合の f が、救済した範囲を元の範囲と比べてから消す）。下の register(_:conflict:existing:) もこの値を
-    /// ChunkTable.register へ渡す
+    /// ChunkTable.register へ渡す。
+    /// ファイルの書き込み・同期・読み直し・rename（work の @concurrent の関数）は actor の外で行い、await の間に
+    /// actor はほかのメッセージ（追記・未保存の記録・空白区間・割り込みの記録・スナップショット）を処理する。
+    /// 判定・SQLite・メモリ上の状態は actor の中で行う（表の後の「actor の外の I/O」）
     public func seal(
         meeting: MeetingID, chunk: AssembledChunk, voice: VADResult, retainingUnsavedRecord: Bool = false,
-    ) throws(StorageFailure) -> SealOutcome {
-        cadence.reset()
+    ) async throws(StorageFailure) -> SealOutcome {
+        let key = ChunkKey(meeting: meeting, sequence: chunk.sequence)
+        // 同じ連番の確定が進行中なら、その完了（成功・失敗）を待ってから、判定を最初からやり直す
+        while sealing.contains(key) {
+            await withCheckedContinuation { sealWaiters[key, default: []].append($0) }
+        }
+        sealing.insert(key)
+        defer { endSealing(key) }
+        // 確定の全体（最初のファイル操作から登録・後始末まで）を、会議の発行済みの I/O の一覧に 1 件として載せる。
+        // 削除（§10 の手順 1）はこの 1 件が外れるまで手順 2 へ進まないので、確定の途中のファイル操作と削除の消去が重ならない
+        let issued = beginIssuedIO(meeting)
+        defer { endIssuedIO(issued) }
+        try rejectIfDeleting(meeting)
+        // この連番の周期だけを外す（ほかの連番、特に追記中の次の連番の周期には触れない）
+        cadences[key] = nil
         let part = layout.partFile(meeting, chunk.sequence)
         let published = layout.chunk(meeting, chunk.sequence)
-        let incoming = try completePart(part, samples: chunk.samples)
+        let incoming = try await work.completePart(part, samples: chunk.samples)
+        // await の間に削除が始まりうる。戻るたびに、次のファイル操作・登録を始める前に削除中の印を確かめ直す（以下同じ）
+        try rejectIfDeleting(meeting)
         var row = ChunkRow(
             meeting: meeting, sequence: chunk.sequence, startSample: chunk.startSample,
             sampleCount: chunk.samples.count, byteCount: Int64(WAVHeader.byteCount + chunk.samples.count * 2),
             digest: incoming, voice: voice, fileState: .present,
         )
-        let record = try readRecord(meeting, chunk.sequence)
+        let record = try await work.readRecord(layout, meeting, chunk.sequence)
+        try rejectIfDeleting(meeting)
         // 正式名の WAV の有無を、記録の状態によらず先に確かめる（読めない記録でも、既存の WAV を置き換えない）
-        let existingChunk = try files.exists(published) ? ChunkHasher.digest(of: files.read(published)) : nil
+        let existingChunk = try await work.digestIfExists(published)
+        try rejectIfDeleting(meeting)
+        // ここから actor の中: DB の行を読んで判定する（同じ連番の確定は重ならないので、判定と rename の間に割り込まない）
         let decision = try SealDecision.decide(
             incoming: incoming, record: record, existingChunk: existingChunk, hasRow: hasRow(row),
         )
@@ -928,17 +979,21 @@ public enum SealDecision: Equatable, Sendable {
         switch decision {
         case let .publish(writeHashRecord):
             if writeHashRecord {
-                try publishRecord(row, digest: incoming)
+                try await work.publishRecord(layout, row, digest: incoming)
+                try rejectIfDeleting(meeting)
             }
-            try publish(part, as: published)
+            try await work.publish(part, as: published)
+            try rejectIfDeleting(meeting)
             return try register(row, conflict: startConflict ? .recordMismatch : nil, existing: startConflict ? record.digest : nil)
         case .publishAsMismatch:
-            try publish(part, as: published)
+            try await work.publish(part, as: published)
+            try rejectIfDeleting(meeting)
             row.fileState = .hashMismatch
             return try register(row, conflict: .recordMismatch, existing: record.digest)
         case .publishAsUnverifiable:
             // 読めない記録は書き換えない。正式名の WAV はないので公開し、照合できないものとして invalid にする
-            try publish(part, as: published)
+            try await work.publish(part, as: published)
+            try rejectIfDeleting(meeting)
             row.fileState = .invalid
             return try register(row, conflict: .recordUnreadable, existing: nil)
         case let .discardDuplicateUnverifiable(registerExisting):
@@ -949,13 +1004,13 @@ public enum SealDecision: Equatable, Sendable {
                 _ = try ChunkTable.register(row, at: now, retainingUnsavedRecord: retainingUnsavedRecord, in: connection)
             }
             try ChunkTable.recordConflict(row, kind: .recordUnreadable, existing: nil, at: now, in: connection)
-            try files.remove(part)
+            try await work.remove(part)
             return .savedWithMismatch
         case .quarantineWithoutRecord:
             // .part から記録を作らない。既存の WAV を invalid にして（行がなければ invalid で登録）、新しい方を隔離する
             row.fileState = .invalid
             try ChunkTable.registerOrMarkInvalid(row, at: Timestamp(clock.now()), in: connection)
-            return try quarantine(part, row: row, incoming: incoming, existing: existingChunk, kind: .recordMissing)
+            return try await quarantine(part, row: row, incoming: incoming, existing: existingChunk, kind: .recordMissing)
         case let .discardDuplicate(registerExisting):
             let now = Timestamp(clock.now())
             if registerExisting {
@@ -970,27 +1025,46 @@ public enum SealDecision: Equatable, Sendable {
             if startConflict {
                 try ChunkTable.recordConflict(row, kind: .recordMismatch, existing: record.digest, at: now, in: connection)
             }
-            try files.remove(part)
+            try await work.remove(part)
             return startConflict ? .savedWithMismatch : .saved
         case .quarantineConflict:
-            return try quarantine(part, row: row, incoming: incoming, existing: existingChunk, kind: .differentContent)
+            return try await quarantine(part, row: row, incoming: incoming, existing: existingChunk, kind: .differentContent)
+        }
+    }
+
+    /// 削除中の印（基本設計 §9。§10 の手順 0 で付け、削除を中止したら外す）があれば、ファイルと DB に触れずに失敗として返す。
+    /// seal は冒頭と、actor の外の I/O（await）から戻るたびに呼ぶ。印を確かめてから次の操作を始めるまでの間に await を挟まない
+    /// （actor の中では削除の開始と交互に進まないので、確かめた後に始めた操作は削除の開始より前に始まったものになる）
+    private func rejectIfDeleting(_ meeting: MeetingID) throws(StorageFailure) {
+        if deletingMeetings.contains(meeting) { throw StorageFailure.rejectedForDeletion }
+    }
+
+    /// 確定中の印を外し、同じ連番の確定を待っているものを再開する（成功・失敗のどちらでも呼ぶ）
+    private func endSealing(_ key: ChunkKey) {
+        sealing.remove(key)
+        for waiter in sealWaiters.removeValue(forKey: key) ?? [] {
+            waiter.resume()
         }
     }
 
     /// 既存の正式名の Chunk を残し、新しい方を競合の版として隔離して記録する
     private func quarantine(
         _ part: URL, row: ChunkRow, incoming: SHA256Digest, existing: SHA256Digest?, kind: ChunkConflictKind,
-    ) throws(StorageFailure) -> SealOutcome {
+    ) async throws(StorageFailure) -> SealOutcome {
         let prefix = String(incoming.description.prefix(16))
         guard let destination = layout.conflictingChunk(row.meeting, row.sequence, digestPrefix: prefix) else {
             throw StorageFailure(kind: .invalidPath, stage: .rename)
         }
         // 同じ内容の競合の版をすでに隔離していれば、新しい方を破棄する
-        if files.exists(destination) {
-            try files.remove(part)
+        let alreadyQuarantined = await work.exists(destination)
+        // 有無の確認の await の間に削除が始まりうる。.part の削除・隔離の rename を始める前に確かめ直す
+        try rejectIfDeleting(row.meeting)
+        if alreadyQuarantined {
+            try await work.remove(part)
         } else {
-            try publish(part, as: destination)
+            try await work.publish(part, as: destination)
         }
+        try rejectIfDeleting(row.meeting)
         let now = Timestamp(clock.now())
         try ChunkTable.recordConflict(row, kind: kind, existing: existing, at: now, in: connection)
         return .conflictQuarantined
@@ -998,10 +1072,17 @@ public enum SealDecision: Equatable, Sendable {
 ```
 
 ```swift
+/// Chunk の確定のファイル操作（書き込み・同期・読み直し・rename）。状態を持たず、@concurrent の関数は actor の外
+/// （汎用の実行器）で動く。MeetingStore は `work` としてこの値を持ち、判定・SQLite・メモリ上の状態は actor の中に残す。
+/// I/O が止まっても、MeetingStore のほかのメッセージを止めない
+struct ChunkFileWork: Sendable {
+    let files: any FileSystem
+
     /// 書きかけファイルを完全な Chunk にする: ヘッダを書き直し、媒体まで同期し、読み直してメモリ上の内容と照合する。
     /// 書きかけの PCM がメモリ上の内容と違う（追記に失敗していた・途中までしかない）場合は、既存の .part を切り詰めも
     /// 上書きもせず、メモリ上の PCM から .part.new を作って同期・照合し、できてから .part を置き換える（基本設計 §4）
-    private func completePart(_ part: URL, samples: [Int16]) throws(StorageFailure) -> SHA256Digest {
+    @concurrent
+    func completePart(_ part: URL, samples: [Int16]) async throws(StorageFailure) -> SHA256Digest {
         let expected = ChunkHasher.fileImage(of: samples)
         let header = AudioConstants.wavHeaderBytes
         if files.exists(part) {
@@ -1034,10 +1115,31 @@ public enum SealDecision: Equatable, Sendable {
     }
 
     /// 置換しない rename で公開し、ディレクトリを同期する
-    private func publish(_ source: URL, as destination: URL) throws(StorageFailure) {
+    @concurrent
+    func publish(_ source: URL, as destination: URL) async throws(StorageFailure) {
         try files.renameExclusive(from: source, to: destination)
         try files.synchronizeDirectory(destination.deletingLastPathComponent())
     }
+
+    /// ファイルがあれば全体を読んで SHA-256 を返す。なければ nil
+    @concurrent
+    func digestIfExists(_ url: URL) async throws(StorageFailure) -> SHA256Digest? {
+        guard files.exists(url) else { return nil }
+        return try ChunkHasher.digest(of: files.read(url))
+    }
+
+    @concurrent
+    func exists(_ url: URL) async -> Bool {
+        files.exists(url)
+    }
+
+    @concurrent
+    func remove(_ url: URL) async throws(StorageFailure) {
+        try files.remove(url)
+    }
+
+    // readRecord（ハッシュの記録の読み取り。§3.2）と publishRecord（表の手順 5）も、同じく @concurrent の関数としてここに置く
+}
 ```
 
 Chunk の登録（1 取引）:
@@ -1125,7 +1227,9 @@ Chunk の登録（1 取引）:
 - **正式名のファイルは、常に完全な Chunk である**（FR-SAV-01）。書きかけは `.part` の名前でしか存在しない。手順 1〜7 のどこで失敗しても、正式名のファイルは「ない」か「完全」のどちらかになる（各段で失敗を注入して確かめた。§12.3）。
 - 同じ Chunk を何度確定しても、ファイルは 1 つ、行は 1 つである（FR-SAV-03、INV-05）。
 - 照合は、ヘッダと PCM を連結した**ファイルの全体**で行う。PCM だけでは照合しない（ヘッダの書き損じを見逃さないため）。
-- `MeetingStore` の `appendPart`・`seal` は、関数の中に `await` を置かない。actor の中で最後まで続けて実行されるので、手順 4 の判定と手順 6 の rename の間に、別の確定が割り込まない。それでも rename が `already_exists` で失敗した場合（アプリの外からファイルが置かれたなど）は、失敗として返し、再試行で手順 4 からやり直す。
+- **actor の外の I/O:** `seal` は、手順 1〜3 と手順 5・6 のファイル操作（書き込み・`F_FULLFSYNC`・読み直し・rename・ディレクトリの同期）と、手順 4 のファイルの読み取りを `ChunkFileWork` の `@concurrent` の関数で actor の外で行う。I/O が止まっても、その `await` の間に actor はほかのメッセージ（`appendPart`・`recordUnsaved`・空白区間と割り込みの記録の永続化・書き出しのスナップショット・確定の評価）を処理する。手順 4 の判定（DB の行を読む）・手順 7 の登録・メモリ上の状態の更新は、I/O から戻った後に actor の中で行う（`appendPart` は、取り出しのたびの小さな追記で、従来どおり actor の中で行う）。
+- **重なった確定:** `await` で actor が再入するので、同じ（会議・連番）の確定は確定中の印（`sealing`）で重ねない。後から来た確定は、前の確定の完了（成功・失敗）を待ってから、手順 1 から判定をやり直す（同じ Chunk を何度確定しても結果は 1 つ。前の確定が登録を済ませていれば「行あり」の分岐になる）。これで、同じ連番について手順 4 の判定と手順 6 の rename の間に別の確定が割り込まない。違う連番の確定は、別のファイルと別の行を使うので並んで進んでよい（DB の取引は actor の中で 1 つずつ行う）。それでも rename が `already_exists` で失敗した場合（アプリの外からファイルが置かれたなど）は、最後の防御として失敗を返し、再試行で手順 4 からやり直す。
+- **確定中の Chunk の見え方:** 手順 7 の登録が済むまで、確定中の Chunk は保存済みに現れない。書き出しのスナップショット（[export.md](export.md) §3.4）と Barrier（§6）では、録音パイプラインがメモリに保持している未登録の Chunk（`inFlight`）として扱う（保存済みと未保存の両方には現れない）。確定中の Chunk の I/O は、削除（§10 の手順 1）が上限まで完了を待つ「発行済みの永続化の I/O」に含める。**確定の全体**（最初のファイル操作から登録・後始末まで）を一覧の 1 件として載せ、`seal` が戻るまで外さない（個々の I/O が戻っても外さない。削除が手順 2 へ進んだ後に、同じ確定の次のファイル操作が始まらないため）。冒頭と、actor の外の I/O（`await`）から戻るたびに、次のファイル操作（ハッシュの記録・正式名への rename・`.part` の削除・隔離）・判定・登録の前に削除中の印を確かめ（`rejectIfDeleting`）、印があれば DB とファイルに触れずに失敗として返す（`await` の間に削除が始まりうるため）。
 - `ChunkTable.registerOrMarkInvalid` は、1 取引で、行がなければ `invalid` で登録し（総サンプル数・未保存の記録の扱いは `register` と同じ）、行があれば `file_state` を `invalid` に更新する。
 - 失敗した Chunk は、`RecordingService` がメモリに保持し、`recordUnsaved` で未保存の記録を残す（§7）。
 - ログは、成功で `chunk_sealed`、失敗で `chunk_write_failed`（連番・種類・段・コード）、競合で `chunk_conflict` を出す（[architecture.md](architecture.md) §9.2）。
@@ -1152,7 +1256,7 @@ Chunk の登録（1 取引）:
 | --- | --- | --- |
 | 会議の作成 | `meetings` の行（状態 `recording`、同意の時刻、開始日時） | 全体を新しく書く |
 | 経路の記録（`recordRoute`） | `route_events` に 1 行 | `routes` に 1 件 |
-| 空白区間を開く・閉じる | `recording_gaps` の行を作る・更新する（閉じるときは、長さ・終了時刻・再開したかと、録音パイプラインが渡す印 `end_is_arrival_bound` を書く。[recording.md](recording.md) §4.1 の「取り込みの時刻」の④）。同じ取引で `meetings.total_samples` を `MAX(total_samples, 空白区間の位置)` に上げる | `gaps` の該当の件と、`totalSamples`（DB と同じ値） |
+| 空白区間を開く・閉じる | `recording_gaps` の行を作る・更新する（再構築の始まりの空白区間は、開くときに再構築の世代 `rebuild_generation` を書く。閉じるときは、長さ・終了時刻・再開したかと、録音パイプラインが渡す印 `end_is_arrival_bound` を書く。[recording.md](recording.md) §4.1 の「取り込みの時刻」の④）。同じ取引で `meetings.total_samples` を `MAX(total_samples, 空白区間の位置)` に上げる | `gaps` の該当の件と、`totalSamples`（DB と同じ値） |
 | Chunk の確定 | `audio_chunks` の行、`meetings.total_samples`、`unsaved_chunks` の削除（§4.4） | 書かない（未保存の記録を消した場合だけ、`unsavedChunks` を書き直す） |
 | 未保存の記録の追加 | `unsaved_chunks` に 1 行 | `unsavedChunks` に 1 件 |
 | 停止（`recording` → `stop_requested`） | `status`、`stop_reason`、`stop_detected_at`、`total_samples` | `status`、`stop`、`totalSamples` |
@@ -1532,7 +1636,7 @@ public protocol ProtectionCoordinating: Sendable {
 | 2 | DB を開く。壊れていれば退避して作り直す | §3.5。作り直した・`db/rebuild-pending` が残っている場合は、手順 4 の対象を全会議にする |
 | 3 | 削除の続きを行う | `tombstones/` の記録と、DB の墓標のある会議（§10 の手順 2 から）。**照合より先に行う** |
 | 4 | 会議を照合する | 下の「照合」。DB の状態が `finalized`・`transcribing`・`transcribed` の会議は、DB が壊れていない通常の起動でも、状態と確定の記録を DB と `meeting.json` で比べ、どちらかが食い違えば、DB の状態と確定の記録（`meetings.finalization_mode`・`finalized_at`・`finalization_attempt_id` から作る `finalization`）を、1 回の書き換え（§5.1 の新しい世代の原子的な置き換え）で `meeting.json` に書き直す。状態だけを書き直して `finalization` を欠いた・古いままにしない（後で DB を作り直すと、`meeting.json` の `finalization` から確定の方式と日時を戻すため。§3.1）（例: DB が `finalized`・`meeting.json` が `transcribing`。文字起こしの開始が失われた会議で、ジョブを作らず、文字起こしを始めない。基本設計 §13 の「開始が失われた会議の状態の書き直し」）。ほかの照合（Chunk など）は行わない。DB を作り直した会議では、加えて版のファイルの索引を戻す（照合の h） |
-| 5 | `recording` のまま残っていた会議を `stop_requested` にする | 事象 `stopRequested`。理由は、長さと終了時刻が「不明」で再開しなかった空白区間（照合の g が閉じたもの。`pendingInterruption` から作ったものを含む）が永続データにあれば `interruption_unresumed`、なければ `terminated`（手順 4 と 5 の間で落ちても、次の起動で同じ理由になる）。検出時刻は起動の時刻 |
+| 5 | `recording` のまま残っていた会議を `stop_requested` にする | 事象 `stopRequested`。理由は、長さと終了時刻が「不明」で再開しなかった空白区間（照合の g が閉じたもの。`pendingInterruptions` から作ったものを含む）が永続データにあれば `interruption_unresumed`、なければ `terminated`（手順 4 と 5 の間で落ちても、次の起動で同じ理由になる）。検出時刻は起動の時刻 |
 | 6 | `stop_requested`・`finalizing` の会議の Barrier を評価し、通れば `finalized` にする | §6.2 の手順 3〜5（メモリ上の未保存は 0 件）。通らなければ確定待ちとして残す。`finalizing` のまま残っていた会議は、先に `barrierFailed` で `stop_requested` に戻してから評価する |
 | 7 | `processing` のジョブを回収し、`transcribing` の会議の不足したジョブを作る。作り直しの保留（`rebuild_hold`）のある会議はジョブを作らず、実行もしない | [transcription.md](transcription.md) §5.4 |
 | 8 | 書き出しの一時ファイルを削除する | [export.md](export.md) §6 |
@@ -1551,11 +1655,11 @@ public protocol ProtectionCoordinating: Sendable {
 | b | `mic/` を一覧する。`{連番}.sha256.json.tmp` と、会議ディレクトリの `meeting.json.g*.tmp`（§5.1）は削除する（記録として扱わない）。`{連番}.wav.part.new` は削除しない（c で扱う） |
 | c | 先に、会議の `quarantine/` の `part-{連番}.wav.part` を一覧し、その連番の行が DB にないものを `quarantined` として登録し、`meeting.json` の `quarantinedSequences` にない連番を足す（DB を作り直した場合と、前の復旧が隔離の rename の後・登録の前に終わった場合の両方。行がある連番は変えない）。そのうえで、書きかけ（`{連番}.wav.part`）を、連番の小さい順に救済する（下の「書きかけの救済」）。段階 3 の再試行の書きかけ（`{連番}.wav.part.new`。§4.4 の `completePart`）が残っている連番は、救済の前に基本設計 §8 の「段階 3 の再試行の書きかけ」の行のとおり `.part` と突き合わせ、救済に使う 1 つを `.part` に決める（選ばなかった方は、先頭が一致すれば消し、一致しなければ競合の版として隔離する）。どちらも Barrier の評価（手順 6）より前に行うので、隔離した連番を欠いたまま確定しない |
 | d | 正式名のファイルがあり DB に行がないものを、検査（§6.1 の順 2〜5）のうえで登録する。**開始サンプルは、同じ連番のハッシュの記録の `startSample` を使う**（§3.2。前の Chunk のファイルから求めない）。記録がない・読めない・`startSample` を持たない場合は、開始位置を不明（`start_sample` が `NULL`）として `invalid` で登録し（`register` とは別の入口 `ChunkTable.registerWithUnknownStart`: 1 取引で、`start_sample` を `NULL`・`file_state` を `invalid` にして行を作り、`total_samples` を更新しない。`ChunkRow.startSample` は seal の経路では常に分かっているので、`register` は変えない）、その連番を「位置の分からない録音」として復旧の結果に数え（[ui.md](ui.md) §4.7）、Barrier の不成立の理由にする（位置を推定しない）。DB を作り直した場合は、WAV のない連番もハッシュの記録があれば、記録の開始サンプルとサンプル数で行を作って `missing` にする（記録は WAV と別のファイルなので、WAV が失われても失われた音声の位置を示せる） |
-| e | DB に行がありファイルがないものを `missing` にする |
+| e | DB に行がありファイルがないものを `missing` にする。`start_sample` が `NULL` の行（d で登録した位置の分からない録音）も同じく `missing` にし、`start_sample` は `NULL` のまま残す（§3.3 の `audio_chunks` の行。「位置が分からず、ファイルもない」状態） |
 | f | 未保存の記録を突き合わせる（下の「未保存の記録」） |
-| g | `meeting.json` に割り込みの記録（`pendingInterruption`。§3.1）があれば、先に [recording.md](recording.md) §5.4 の「起動時の復旧での扱い」で空白区間に置き換える（同じ識別子の空白区間がなければ、基本設計 §8 の「開始位置が未確定の割り込みの記録」の規則で、c〜f の後の音声の末尾に開いた空白区間と長さが不明の欠落 `interruption_drain` を作る。欠落は `meeting.json` の `unknownLengthLosses` に、割り込みの記録の識別子で 1 件だけ書く（あれば足さない）。あれば記録だけを除く）。そのうえで、開いたままの空白区間を閉じる: 長さと終了時刻を「不明」（`null`）、再開を「いいえ」にする（基本設計 §8）。単調時計の値はプロセスをまたいで比べられないので、推定値で埋めない（[architecture.md](architecture.md) §6.2） |
+| g | `meeting.json` に割り込みの記録（`pendingInterruptions`。§3.1）があれば、先に列の順に 1 件ずつ、[recording.md](recording.md) §5.4 の「起動時の復旧での扱い」で空白区間に置き換える（記録に `awaitedRebuildGeneration` があり、同じ会議の DB の `recording_gaps` か `meeting.json` の `gaps` にその世代（`rebuild_generation`・`rebuildGeneration`）の空白区間があれば、その空白区間の `interruption_id` に記録の識別子を入れて記録を除き、新しい空白区間と長さが不明の欠落を作らない（再構築の途中の割り込みの関連付けが DB の取引の確定の前に止まった場合。空白区間の理由・位置・開始は再構築のまま）。それ以外で同じ識別子の空白区間がなければ、基本設計 §8 の「開始位置が未確定の割り込みの記録」の規則で、c〜f の後の音声の末尾に開いた空白区間と長さが不明の欠落 `interruption_drain` を作る。欠落は `meeting.json` の `unknownLengthLosses` に、割り込みの記録の識別子で 1 件だけ書く（あれば足さない）。あれば記録だけを除く）。そのうえで、開いたままの空白区間を閉じる: 長さと終了時刻を「不明」（`null`）、再開を「いいえ」にする（基本設計 §8）。単調時計の値はプロセスをまたいで比べられないので、推定値で埋めない（[architecture.md](architecture.md) §6.2） |
 | h | 版の索引を戻す: DB を作り直した会議で、`transcript/` の版のファイル（`v{版}.json`）ごとに、`transcript_versions` の行をハッシュの記録（`v{版}.sha256.json`）から作る。記録の値と版のファイルから計算し直した値が合わなければ完全性を `corrupt`、記録がない・読めない・版の番号が合わなければ `invalid` にする（計算し直した値を記録として採用しない。[transcription.md](transcription.md) §6.3）。`meetings.current_version` は `meeting.json` の現在の版を使う。一時ファイル（`v{版}.json.tmp` など）は行にしない |
-| i | 音声が 1 サンプルもなく、会議の `quarantine/` が空で、未保存の記録も、Chunk の行（`missing`・`invalid` を含む。d で作った行も数える）も、ハッシュの記録（`mic/{連番}.sha256.json`）も、**欠落の記録（`lossRecord` と、長さが不明な欠落 `unknownLengthLosses`。g が `pendingInterruption` から作ったものを含む）**もない会議を削除する（§10 の手順で。件数だけ記録する）。隔離したデータ・未保存の記録・Chunk の行・ハッシュの記録・欠落の記録のどれかがあれば、削除せず一覧に残し（Chunk も未保存の記録もなく、長さが不明な欠落だけがある会議も、確定待ち（`stop_requested`）で残して欠落の承認を求める。基本設計 §8）、Chunk の行とハッシュの記録が示す欠落（WAV のない連番は `missing` の行として。d）を Barrier へ渡す（失われた音声の位置を示す記録を、会議ごと消さない） |
+| i | 音声が 1 サンプルもなく、会議の `quarantine/` が空で、未保存の記録も、Chunk の行（`missing`・`invalid` を含む。d で作った行も数える）も、ハッシュの記録（`mic/{連番}.sha256.json`）も、**欠落の記録（`lossRecord` と、長さが不明な欠落 `unknownLengthLosses`。g が `pendingInterruptions` から作ったものを含む）**もない会議を削除する（§10 の手順で。件数だけ記録する）。隔離したデータ・未保存の記録・Chunk の行・ハッシュの記録・欠落の記録のどれかがあれば、削除せず一覧に残し（Chunk も未保存の記録もなく、長さが不明な欠落だけがある会議も、確定待ち（`stop_requested`）で残して欠落の承認を求める。基本設計 §8）、Chunk の行とハッシュの記録が示す欠落（WAV のない連番は `missing` の行として。d）を Barrier へ渡す（失われた音声の位置を示す記録を、会議ごと消さない） |
 
 **書きかけの救済**（FR-RCV-02）は、ファイルの長さだけから計画を決める。
 
@@ -1719,6 +1823,7 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | 23 | 開始位置の復元（結合） | 割り込みの境界の短い Chunk と欠番を含む会議で DB を作り直す。各 Chunk の開始サンプルがハッシュの記録の値で戻り、WAV のない連番が記録の位置で `missing` になること。記録のない WAV が開始位置不明の `invalid` になり、復旧の結果に数えられること | FR-RCV-01、INV-10 |
 | 24 | 書き込みの I/O の遅れ（結合） | 未保存の記録・`meeting.json` の I/O を止めたまま（時計を注入して上限を過ぎさせる）、Barrier の入力と書き出しのスナップショットが待たずに返ること。古い試行・古い世代の完了が新しい範囲・内容を戻さないこと。戻らない rename の取り消しの 3 通り | NFR-REL-05 |
 | 25 | 持ち主の直列化（結合） | 保護クラスの書き込みを止めている間の `accept` が完了まで返らず、返った後は会議が `open` であること | SEC-DAT-02 |
+| 26 | 確定の I/O を actor の外で行う（結合） | 止めた `FileSystem` の差し替えで `seal` の同期（`F_FULLFSYNC`）を止めている間に、`appendPart`・`recordUnsaved`・空白区間と割り込みの記録の永続化・書き出しのスナップショットが返ること（スナップショットでは確定中の Chunk が保存済みに現れないこと）。止めた同期を進めると登録されること。同じ連番の `seal` を重ねて呼ぶと、後の呼び出しが前の完了を待ってから判定をやり直し、正式名のファイル・ハッシュの記録・行がそれぞれ 1 つになること（前の呼び出しを失敗させた場合も、後の呼び出しで保存されること）。連番 N の確定を止めている間に連番 N + 1 へ追記し、その間に連番 N の重複した確定が待ち明けで動いても、N + 1 の `.part` の途中の同期が、N + 1 への追記の累計で 80,000 サンプルごとに行われること（数え直されないこと）。確定の I/O を止めた会議の削除が、§10 の手順 1 の待機でその I/O を待ち、I/O から戻った確定が削除中の印を見て登録しないこと | TST-SAV-01・02、NFR-REL-05 |
 
 ### 12.2 失敗の注入と差し替え
 
@@ -1779,10 +1884,10 @@ public enum UnsavedReconcile: Equatable, Sendable {
 
 | 要件 | テスト（Suite / 表示名の先頭） | 置き場所 | 状態 |
 | --- | --- | --- | --- |
-| FR-SAV-01、TST-SAV-01 | Chunk の保存 / TST-SAV-01 確定のどの段で失敗しても… | MinutesStorageTests | 未実装 |
+| FR-SAV-01、TST-SAV-01、NFR-REL-05 | Chunk の保存 / TST-SAV-01 確定のどの段で失敗しても…、TST-SAV-01 確定の I/O を止めても保存の actor のほかのメッセージが返り…（§12.1 の 26） | MinutesStorageTests | 未実装 |
 | FR-SAV-01 | ファイル操作 / FR-SAV-01 作成は既存のファイルを上書きせず… | MinutesStorageTests | 未実装 |
 | FR-SAV-02、SEC-INP-01、TST-SEC-06 | パス / TST-SEC-06 パスは会議 ID と番号だけから組み立てられ… | MinutesDomainTests | 未実装 |
-| FR-SAV-03、INV-05、TST-SAV-02 | Chunk の保存 / TST-SAV-02 追記して確定すると…、TST-SAV-02 同じ連番で内容の異なる Chunk は… | MinutesStorageTests | 未実装 |
+| FR-SAV-03、INV-05、TST-SAV-02 | Chunk の保存 / TST-SAV-02 追記して確定すると…、TST-SAV-02 同じ連番で内容の異なる Chunk は…、TST-SAV-02 同じ連番の確定を重ねても、ファイルと行は 1 つずつ…（§12.1 の 26） | MinutesStorageTests | 未実装 |
 | FR-SAV-03 | 確定の判定 / TST-SAV-02 同じ連番のファイルと記録の有無で… | MinutesDomainTests | 未実装 |
 | FR-SAV-04、NFR-CAP-01、TST-SAV-03 | 空き容量 / TST-SAV-03 残り時間と段階は… | MinutesDomainTests | 未実装 |
 | FR-SAV-04・05、NFR-REL-05、TST-SAV-03 | 未保存の保持 / TST-SAV-03 書き込みに失敗しても録音が止まらず… | MinutesApplicationTests | 未実装 |
@@ -1854,7 +1959,7 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | 空き容量の値が、実際の書き込みの可否と一致する | OS の推定値である | 書き込みの失敗の捕捉を最後の防衛線にする |
 | `PRAGMA quick_check` で、壊れた DB を検出できる範囲 | 全ページの検査ではない | 壊れた DB の試験（§12.1 の 18）。読み書きの途中で `database_corrupt` が返った場合も、次の起動で退避する |
 | 保護データを読めない状態でアプリが起動される経路があるか | 分からない（録音・継続処理タスクは前面から始める設計） | TST-DEV-03。経路がなくても、退避しない規則（§3.5）は残す |
-| 2026-11-27〜30 に変えた・足したコード片（§3.1 の `UnsavedChunkRecord`・`GapRecord.endIsArrivalBound`（11-30）、§4.4 の `ExistingHashRecord`・`SealDecision`・`seal`・`ChunkTable.removeUnsavedRecord`、§8 の `ProtectionCoordinating`、§9 の `UnsavedReconcile`）がビルドできる | ビルドしていない（§12.3 の確認は、それより前の版のもの） | 保存の実装の最初にビルドとテストで確かめ、本書を直す |
+| 2026-11-27〜12-05 に変えた・足したコード片（12-05 に足した §3.1 の `GapRecord.rebuildGeneration`・`PendingInterruptionRecord.awaitedRebuildGeneration` と storage-sqlite.md の `recording_gaps.rebuild_generation`、12-03 に変えた §4.3 の `SyncCadence`（`reset` を外し、書きかけファイルごとに持つ）と §4.4 の `appendPart`・`cadences`、12-01 に変えた §4.4 の `seal`（`async`・確定中の印・`ChunkFileWork` の `@concurrent` の関数で actor の外の I/O・発行済みの I/O の一覧への登録と `await` の後の削除中の確認。`rejectIfDeleting` が返す `StorageFailure.rejectedForDeletion` の種類と段は未定で、実装の作業で architecture.md §8 の `StorageFailureKind` と合わせて決める）・`quarantine`・`ChunkFileWork`、§3.1 の `UnsavedChunkRecord`・`GapRecord.endIsArrivalBound`（11-30）、§4.4 の `ExistingHashRecord`・`SealDecision`・`seal`・`ChunkTable.removeUnsavedRecord`、§8 の `ProtectionCoordinating`、§9 の `UnsavedReconcile`）がビルドできる | ビルドしていない（§12.3 の確認は、それより前の版のもの） | 保存の実装の最初にビルドとテストで確かめ、本書を直す |
 | `MeetingRecordStoring` などの protocol のシグネチャ | `ChunkStoring` だけをビルドして確かめた | 保存の実装で確定し、本書に追記する |
 | 120 分の会議の Barrier（約 220 MiB の読み直し）にかかる時間 | 測っていない | 保存の実装（計測値）。進み具合を表示する |
 

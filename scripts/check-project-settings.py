@@ -751,7 +751,12 @@ def load_plist(path: Path) -> dict:
     except OSError as error:
         raise Unreadable(f"{path}: {error!r}") from error
     try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        try:
+            mode = os.fstat(descriptor).st_mode
+        except OSError as error:
+            # 外側の except が記述子を閉じる。main が経路つきの診断と終了コード 2 を出せるよう、読めないものにする
+            raise Unreadable(f"{path}: {error!r}") from error
+        if not stat.S_ISREG(mode):
             raise Unreadable(f"{path}: 通常のファイルでない")
         handle_source = os.fdopen(descriptor, "rb")
     except BaseException:

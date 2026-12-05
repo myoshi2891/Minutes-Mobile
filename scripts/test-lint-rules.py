@@ -32,13 +32,15 @@ FIXTURES = ROOT / "tools" / "lint-fixtures"
 SWIFTLINT = Path(os.environ.get("MINUTES_TOOLS_DIR") or ROOT / ".tools") / "bin" / "swiftlint"
 # テストコードで外す組み込みの規則（入れ子の設定で無効にする）
 BUILTIN_RULES = ("force_try", "force_cast", "force_unwrapping")
+# 既定から設定を変えた組み込みの規則（テストコードでも外さない）。設定の効果を違反例・正常例で確かめる
+CONFIGURED_RULES = ("trailing_comma",)
 # テストコード用の入れ子の設定を試験するディレクトリと、同じ内容を置くテストのディレクトリ
 TEST_CODE_FIXTURE = "_test-code"
 TEST_CODE_DIRS = ("MinutesMobileTests", "MinutesMobileUITests", "Packages/MinutesKit/Tests")
 # 作業ツリーを走査するときに飛ばすディレクトリ（リポジトリ直下からの相対パス）。.swiftlint.yml の excluded のうち、
 # SwiftLint が解析しない場所（設定が対象のソースに適用されない）と、Git の管理領域の .git。
 # tools/lint-fixtures は excluded にあるが、この試験が明示したパスで解析し入れ子の設定も効くので、走査の対象にする
-WALK_SKIPPED = {".git", ".tools", ".build", "build", "DerivedData"}
+WALK_SKIPPED = {".git", ".tools", ".build", "build", "DerivedData", "Packages/MinutesKit/.build"}
 # SwiftLint がファイルを読めなかったときに標準エラーへ出す診断（0.65.1 で、不正な UTF-8 のファイルと読み取り権限のない
 # ファイルを渡して採取した）。このときも終了コード 0 で、そのファイルを除いた正しい JSON を出すので、出力だけでは気づけない
 UNREADABLE_DIAGNOSTIC = re.compile(r"^Could not read contents of `(.+)`$", re.MULTILINE)
@@ -465,7 +467,7 @@ def main() -> int:
         return 1
     if not rules:
         errors.append(".swiftlint.yml に custom_rules が 1 つもない")
-    for rule in BUILTIN_RULES:
+    for rule in BUILTIN_RULES + CONFIGURED_RULES:
         rules[rule] = False
     known = set(rules) | {TEST_CODE_FIXTURE}
     # 試験用のファイルの置き場所を列挙できなければ、規則の不一致（終了コード 1）と区別して実行できないとして止める

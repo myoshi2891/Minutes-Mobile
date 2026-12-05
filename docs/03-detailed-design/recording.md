@@ -227,6 +227,8 @@ public protocol InterruptionNoticeScheduling: Sendable {
     func schedule(afterSeconds: Int) async -> Bool
     /// 未配信の予約を取り消す。取り消しを確かめられなければ false
     func cancel() async -> Bool
+    /// 通知の権限があるか。同意確認の画面の警告に使う（ui.md §4.2）。権限を要求しない
+    func isAuthorized() async -> Bool
 }
 ```
 
@@ -235,7 +237,7 @@ public protocol InterruptionNoticeScheduling: Sendable {
 | `CaptureSink` | `CaptureRingBuffer`（§4.1） | 本番と同じ型を使う（I/O がないため） |
 | `AudioInput` | `EngineAudioInput`（§4.2。`MinutesAudio`） | `ScriptedAudioInput`: テストが渡した合成音声を、決めた大きさのバッファで `sink` へ書く。形式・開始の失敗・「入力なし」を指定できる |
 | `AudioSessionControlling` | `SystemAudioSession`（§3.3。アプリ） | `FakeAudioSession`: 権限・有効化の結果・経路を指定でき、事象を任意の順で流せる |
-| `InterruptionNoticeScheduling` | `LocalNoticeScheduler`（§7。アプリ） | `NoticeSchedulerSpy`: 予約と取り消しの呼び出しを記録し、失敗を指定できる |
+| `InterruptionNoticeScheduling` | `LocalNoticeScheduler`（§7。アプリ） | `NoticeSchedulerSpy`: 予約と取り消しの呼び出しを記録し、失敗と権限の有無を指定できる |
 
 ### 3.2 セッションの設定
 
@@ -921,7 +923,9 @@ public enum RecordingEffect: Equatable, Sendable {
     case drainAndFlush
     /// 組み立て中の音声を短い Chunk として確定する（0 サンプルなら何もしない）
     case sealPartialChunk
-    case openGap(GapReason, EventTime)
+    /// rebuildGap: 再構築の始まりで開く空白区間なら、その識別子（再構築で進めた世代。rebuilding_draining の間は世代が
+    /// 進まないので、その段の世代と同じ）。保存の actor が割り込みの記録の関連付けに使う。それ以外は nil
+    case openGap(GapReason, EventTime, rebuildGap: Generation?)
     /// 開いている空白区間があれば、再開しなかったものとして閉じる
     case closeGapUnresumed
     /// 再開の一連: 有効化 → 入力の開始 → 通知の取り消し → 空白区間を閉じる → 保持したサンプルを渡す
@@ -929,8 +933,9 @@ public enum RecordingEffect: Equatable, Sendable {
     /// 再開した入力を止め、保持したサンプルを捨て、セッションを無効化する
     case abortRestart(scheduleNotice: Bool)
     case scheduleNotice
-    /// 割り込みの記録（pendingInterruption）の永続化を依頼する。完了は待たない（§5.4 の「割り込みの記録」）
-    case recordPendingInterruption(GapReason, EventTime)
+    /// 割り込みの記録（pendingInterruptions に足す）の永続化を依頼する。完了は待たない（§5.4 の「割り込みの記録」）
+    /// rebuildGap: rebuilding_draining の割り込みなら、関連付ける再構築の空白区間の識別子（openGap の rebuildGap と同じ値）
+    case recordPendingInterruption(GapReason, EventTime, rebuildGap: Generation?)
     case discardHeldSamples
     case deactivateSession
     case discardMeetingIfEmpty
@@ -990,8 +995,8 @@ public struct RecordingTransition: Equatable, Sendable {
 | `capturing` | `interruptionBegan(理由, 時刻)` | `interrupted_draining`（世代+1） | `scheduleNotice` → `recordPendingInterruption(理由, 時刻)` → `stopInput` → `drainAndFlush` → `sealPartialChunk` → `openGap(理由, 時刻)` → `post(drainCompleted)`。`earlyResumption` があり、割り込みの時刻 − その時刻が `earlyResumptionWindowMs` 以内なら、`resumeRequested` を真にして入る（終了の通知が開始より先に届いた順序。排出の後の `drainCompleted` は保留ありの行で `interrupted_resuming` へ進む。基本設計 §13 の「終了が先に届く」）。窓の外なら捨てる。どちらでも `earlyResumption` を消す |
 | `capturing` | `resumptionRecommended(時刻)` | `capturing` | なし（`earlyResumption` に時刻を覚える。同じ通知が続けて届けば新しい時刻で上書きする）。前面への復帰・利用者の「再開」（`resumeRequested`）は、これまでどおり受け付けない（覚えると、録音中に前面へ戻っただけで、後の割り込みが自動で再開してしまう） |
 | `capturing` | `resumeDenied` | `capturing`（`earlyResumption` を消す） | なし（覚えた再開の勧めを取り消す。`preparing` の行と同じ） |
-| `capturing` | `configurationChanged(時刻)` | `rebuilding_draining`（世代+1） | `scheduleNotice` → `stopInput` → `drainAndFlush` → `openGap(route_change, 時刻)` → `post(drainCompleted)` |
-| `capturing` | `mediaServicesReset(時刻)` | `rebuilding_draining`（世代+1） | `scheduleNotice` → `stopInput` → `drainAndFlush` → `openGap(media_reset, 時刻)` → `post(drainCompleted)` |
+| `capturing` | `configurationChanged(時刻)` | `rebuilding_draining`（世代+1） | `scheduleNotice` → `stopInput` → `drainAndFlush` → `openGap(route_change, 時刻, 再構築の世代)` → `post(drainCompleted)`（再構築の世代 = この遷移で進めた世代。空白区間の識別子） |
+| `capturing` | `mediaServicesReset(時刻)` | `rebuilding_draining`（世代+1） | `scheduleNotice` → `stopInput` → `drainAndFlush` → `openGap(media_reset, 時刻, 再構築の世代)` → `post(drainCompleted)`（同上） |
 | `capturing` | `routeChanged(理由)` | `capturing` | `recordRoute(理由)` |
 | `capturing` | `stopRequested(理由)` | `stopping`（世代+1） | 停止の並び（下） |
 | `interrupted_draining` | `drainCompleted`（再開の要求が保留されていない） | `interrupted_waiting` | なし |
@@ -1005,7 +1010,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | `interrupted_resuming` | `restartSucceeded` | `capturing` | `recordRoute(resumed)` → 保留した事象を配り直す |
 | `interrupted_resuming` | `restartFailed(段)` | `interrupted_waiting` | `abortRestart(通知の予約: 段が cancel_notice・close_gap のときだけ)` → `report(interruptedNotResumed)` |
 | `rebuilding_draining` | `drainCompleted` | `rebuilding_restarting`（世代+1） | `restart` |
-| `rebuilding_draining` | `interruptionBegan(理由, 時刻)` | `interrupted_draining`（世代+1） | `scheduleNotice`（再構築の始まりの予約を同じ識別子で置き換える。§7。二重に予約しない） → `recordPendingInterruption(理由, 時刻)` → `stopInput` → `drainAndFlush` → `sealPartialChunk` → `post(drainCompleted)`。割り込みの記録の永続化は、`capturing` の行と同じく `stopInput` より前に依頼し、排出の完了を待たない。空白区間は新しく開かず、再構築の始まりで開いた空白区間の理由（`route_change`・`media_reset`）のまま使う。割り込みの記録は、その開いている空白区間に関連付ける（§5.4 の「再構築の途中の割り込み」。起動時の復旧が別の空白区間を作らない） |
+| `rebuilding_draining` | `interruptionBegan(理由, 時刻)` | `interrupted_draining`（世代+1） | `scheduleNotice`（再構築の始まりの予約を同じ識別子で置き換える。§7。二重に予約しない） → `recordPendingInterruption(理由, 時刻, 再構築の世代)` → `stopInput` → `drainAndFlush` → `sealPartialChunk` → `post(drainCompleted)`。割り込みの記録の永続化は、`capturing` の行と同じく `stopInput` より前に依頼する。**`recordPendingInterruption` は先行の副作用（§5.3）で、再構築の始まりで並んだ `stopInput`・`drainAndFlush`・`openGap` の完了を待たずに、事象を受け取った時点で依頼する。** 空白区間は新しく開かず、再構築の始まりの空白区間の理由（`route_change`・`media_reset`）のまま使う。割り込みの記録は、その空白区間に関連付ける。**関連付ける空白区間は、依頼に載せた再構築の世代（この段の現在の世代。`rebuilding_draining` の間は世代が進まないので、再構築の始まりの `openGap` に載せた値と同じ）で特定する。** 関連付けの判定は保存の actor が行う（その識別子の空白区間の保存が先に届いていれば、開いていても閉じていてもその場で、まだなら届いたときに同じメソッドの中で。§5.4 の「再構築の途中の割り込み」）。関連付けが済めば、起動時の復旧は別の空白区間を作らない。再構築の始まりの空白区間の保存が届く前に終了した場合は、関連付けのない `pendingInterruption` が残り、起動時の復旧がそれから空白区間を作る（§5.4 の同じ行） |
 | `rebuilding_draining` | `configurationChanged`・`mediaServicesReset`・`routeChanged` | `rebuilding_draining` | なし |
 | `rebuilding_draining` | `stopRequested(理由)` | `stopping`（世代+1） | 停止の並び |
 | `rebuilding_restarting` | `restartSucceeded` | `capturing` | `recordRoute(configuration_changed または media_reset)` → 保留した事象を配り直す |
@@ -1036,9 +1041,10 @@ public struct RecordingTransition: Equatable, Sendable {
             next.resumeRequested = early
             next.earlyResumption = nil
             // 割り込みの記録の永続化は排出より前に依頼する（完了は待たない。§5.4）
-            let drain: [RecordingEffect] = [.scheduleNotice, .recordPendingInterruption(reason, time), .stopInput, .drainAndFlush,
+            let drain: [RecordingEffect] = [.scheduleNotice, .recordPendingInterruption(reason, time, rebuildGap: nil), .stopInput,
+                                            .drainAndFlush,
                                             .sealPartialChunk]
-            return RecordingTransition(next: next, effects: drain + [.openGap(reason, time), .post(.drainCompleted(generation))])
+            return RecordingTransition(next: next, effects: drain + [.openGap(reason, time, rebuildGap: nil), .post(.drainCompleted(generation))])
         case let .resumptionRecommended(time):
             var next = session
             next.earlyResumption = time
@@ -1084,6 +1090,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | --- | --- |
 | 状態は、事象を受け取った時点で変える（副作用の完了を待たない） | 停止の要求を保留しない。画面はすぐ「停止処理中」になる（基本設計 §5.1 の利用者の停止） |
 | 副作用は足した順に実行し、並行して実行しない | 排出・確定・空白区間の開設が終わる前に、再開や停止の処理が録音パイプラインに触れない |
+| **例外（先行の副作用）:** `reduce` が返した副作用のうち `recordPendingInterruption` だけは待ち行列に足さず、事象を受け取ったその場で実行する（待ち行列で実行中・待機中の副作用、たとえば再構築の始まりで並んだ `drainAndFlush`・`openGap` の完了を待たない）。遷移の表の並びの中の位置は、待ち行列に入るほかの副作用との前後（`stopInput` より前）を表す。中身は識別子を作って控え、保存の actor に依頼して戻るだけで、録音パイプラインに触れず、完了も待たない | 排出が止まる・排出の途中でプロセスが終わる場合でも、割り込みの記録の永続化の依頼を先に出す（`rebuilding_draining` では、すでに並んだ再構築の排出の後ろに回さない）。パイプラインには触れないので、上の「並行して実行しない」の目的（パイプラインの直列）を破らない |
 | 副作用の完了は、世代を持つ事象として届ける | 停止や次の再構築を始めた後に届いた古い完了を、新しい処理の完了として扱わない（TST-GEN-05） |
 | 入力の開始の途中に届いた構成の変更（`preparing`・`interrupted_resuming`・`rebuilding_restarting`）と割り込み（`interrupted_resuming`・`rebuilding_restarting`）は保留し、開始に成功した直後に配り直す。`preparing` の割り込みだけは保留せず、すぐに `interrupted_draining` へ進む（§5.2。最初のバッファの時間切れで会議を消さない） | 開始に成功した時点で入力がすでに止まっている場合に、気づかないまま `capturing` に居続けない |
 
@@ -1094,13 +1101,13 @@ public struct RecordingTransition: Equatable, Sendable {
 | `deactivateSession` | セッションのキュー（`beginCapture` の行）に無効化を並べ、その完了を注入した `Scheduler` で上限（`sessionDeactivateTimeoutMs`。3 秒）まで待つ。上限までに戻れば次の副作用へ進む。**上限を過ぎたら、無効化の完了を待たずに次の副作用へ進む**（`stopCompleted` まで届かせる。戻らない `configureAndActivate()` の後ろで無効化が始まらない場合を含む）。並べた無効化はキューに残し、前の呼び出しが戻った後に実行される（遅れて戻った有効化の後始末。停止の並びとは別に進み、その完了で `stopCompleted` を遅らせない。完了したら、ログに上限からの遅れを記録する） | 上限を過ぎたら、問題 `microphone_close_unconfirmed` を表示してログに記録する（セッションが有効のまま残りうるため。§5.4 の入力の閉鎖と同じ問題）。並べた無効化が後で完了したら、この問題を解消する（表示を消す）。無効化の呼び出しの失敗はログに記録して続ける |
 | `drainAndFlush` | リングバッファが空になるまで取り出す（§4.3）。末尾のあふれを空白区間にする。変換器を吐き出す | 失敗しない（保存の失敗は [storage.md](storage.md) §7 の段階 3） |
 | `sealPartialChunk` | 組み立て中の音声を短い Chunk として確定する。0 サンプルなら何もしない | 保存の失敗は段階 3（メモリに保持して続ける） |
-| `openGap(理由, 時刻)` | メモリ上の空白区間の一覧に足す（位置 = 累積サンプル数、開始 = 時刻）。続けて DB と `meeting.json` に保存する | 保存の失敗は記録して続ける。メモリ上の一覧を正とし、次の Chunk の確定のたびに保存を再試行する |
+| `openGap(理由, 時刻, 再構築の世代)` | メモリ上の空白区間の一覧に足す（位置 = 累積サンプル数、開始 = 時刻）。続けて DB と `meeting.json` に保存する。再構築の世代（再構築の始まりだけ。ほかは nil で、遷移の表では省いて書く）があれば、保存の依頼にその値を空白区間の識別子として載せる（保存の actor が会議の識別子と組で控え、再構築の途中の割り込みの関連付けに使う。§5.4）。この値は空白区間とともに永続化する（DB の `recording_gaps.rebuild_generation`・`meeting.json` の `GapRecord.rebuildGeneration`。起動時の復旧が関連付けを待つ空白区間を探すため。世代は状態機械の中で単調に増え、会議の録音は 1 回のプロセスの中だけで行う（起動時の復旧の後に同じ会議の録音を再開しない。[storage.md](storage.md) §9 の手順 5）ので、会議の中で一意） | 保存の失敗は記録して続ける。メモリ上の一覧を正とし、次の Chunk の確定のたびに保存を再試行する |
 | `closeGapUnresumed` | 開いている空白区間があれば閉じる（§6 の「再開しなかった」の行） | 保存の失敗は記録して続ける（メモリ上の一覧が正）。停止の後は Chunk の確定が来ないことがあるので、保存できていない閉じた空白区間は、停止の保存（[storage.md](storage.md) §5 の「停止の保存の失敗」）と同じ契機（前面への復帰・確定の再試行の操作）で再試行し、`recording_gaps` の行を閉じた状態で保存できるまで確定（Barrier の評価）へ進めない |
 | `restart(世代)` | ①セッションを設定して有効化する → ②入力を作り直して開始する（サンプルは保持する） → ③中断通知を取り消す → ④空白区間を閉じる → ⑤保持したサンプルを Chunk の組み立てへ渡す。成功したら `restartSucceeded(世代)`。**④の長さは、②の後の最初のサンプルを取り込んだ時刻（§4.1 の「取り込みの時刻」。単調時計。③の間に届いたものを含む）− 事象を受け取った時刻とする（取り出した時刻も、④を行った時刻も使わない。取り出しは合図の周期と③の待ちの分だけ遅れ、その間の音声は⑤で渡すサンプルに入っているので、遅れた時刻で閉じると同じ時間を空白区間と音声の両方に数える）。** 取り込みの時刻は、保持したサンプルの先頭とともに⑤の Chunk の組み立てまで持つ（サンプルごとには持たない）。**後のサンプルの時刻は、先頭からのサンプル数だけでは決めない:** 保持したサンプルの i 番目の取り込みの時刻は「先頭の時刻 + i ÷ 16,000 + （先頭より後で i 番目より前の位置に記録したあふれ（§4.3 の手順 3）の、落としたフレーム数 ÷ 入力の sample rate）の和」とする（あふれで落とした間も時間は進むので、サンプル番号だけで数えると、あふれの後のサンプルを実際より早く取り込んだことにする）。最初のサンプルより後の時間は、⑤で渡すサンプルが時間軸に数えるので、空白区間に二重に数えない。④の時点で最初のサンプルがまだなければ、最初のサンプルを取り出すまで待ち（上限は `resumeStepTimeoutMs`。超えたら `restartFailed(世代, close_gap)`）、その取り込みの時刻で閉じる。**途中の停止（基本設計 §5.1 の「割り込みの終了」「利用者の停止」の行）:** 停止の要求は `restart` の実行中にも受け付けて世代を進め（§5.2）、停止の並びは `restart` の後ろに並ぶ。`restart` は ②・③・④・⑤ の前（段の境目）と、呼び出しが戻った時点に世代を確かめ、進んでいれば残りの段を行わず、`restartSucceeded` を届けずに戻る（①・②の呼び出しの待機は `resumeStepTimeoutMs`、再構築の作り直しと入力の開始は `rebuildRestartTimeoutMs` までで、上限を超えたら §5.4 の入力の閉鎖の手続きを行って戻る。その世代のサンプルは捨てる）。②で入力を開く前に止めた場合は、保持したサンプルはなく、空白区間は開いたまま残り、後ろの `closeGapUnresumed` が停止時刻で閉じる。②で入力を開いた後に止めた場合は、**停止の要求を受け付けた時刻（単調時計。以下「停止時刻」）をサンプルの受け付けの境目とする。** `restart` の中で入力を止める → リングバッファを取り出し終える → 取り込みの時刻（上の、あふれの位置と落としたフレーム数を含めて求めた時刻）が停止時刻より前のサンプルだけを残し、停止時刻以後のサンプルは捨てる（ホスト時刻が無効で届いた時刻で代えたリングバッファは、時刻で比べず、入力を止める前に受け付けたサンプルをすべて残す。§4.1 の「取り込みの時刻」）（停止の要求の後に入力を止めるまでに届いた音声を、利用者が止めた後の録音として入れない）→ 空白区間を閉じる（残したサンプルが 1 つ以上あれば、その最初のサンプルの取り込みの時刻（同じく求めた時刻）で閉じ、長さは事象時刻からその時刻まで。なければ停止時刻で閉じる。停止時刻より後の位置のあふれの記録は、捨てたサンプルとともに捨てる）→ 保持したサンプルと残したサンプルを Chunk の組み立てへ渡す、を行ってから戻る（停止時刻より前に受け付けたサンプルは捨てない。Recording-First）。後ろの停止の並びの `discardHeldSamples` は捨てるものがなく、`closeGapUnresumed` は閉じる空白区間がなく、**`sealPartialChunk` は `restart` が渡したサンプル（停止時刻より前のものだけ）を含めて末尾の Chunk として確定する**。停止による世代の前進では §5.4 の閉鎖の印を立てない（印を立てるのは入力の閉鎖の手続きだけ。立てると、渡すと決めたサンプルが消費側で捨てられる） | 最初に失敗した段で止め、`restartFailed(世代, 段)` を届ける。②で使える入力がなければ `noInputFound(世代)`。世代が進んだ後の失敗は届けない（世代で捨てられる） |
 | `abortRestart(通知の予約)` | 入力を止める → 保持したサンプルを捨てる → セッションを無効化する → 指定があれば中断通知を予約する | 失敗しない |
 | `discardHeldSamples` | 保持したサンプルを捨てる（空白区間が開いたままなので、Chunk に入れない） | — |
 | `scheduleNotice` | 中断通知を予約する（§7） | `report(noticeSchedulingFailed)`（録音には影響しない） |
-| `recordPendingInterruption(理由, 時刻)` | 割り込みの記録の識別子（UUID。注入した生成器で作る）を作って控え、保存の actor の永続化の操作に、録音中の会議の識別子・割り込みの記録の識別子・理由・事象時刻を渡す（`meeting.json` の `pendingInterruption`。§5.4）。永続化の完了は待たずに次の副作用へ進む。後の `openGap` は、控えた識別子を空白区間の `interruptionId` にする（控えた識別子は、それを使った `openGap` か、下の関連付けで消す）。**開いている空白区間があるとき**（`rebuilding_draining` の `interruptionBegan`。§5.3 のとおり副作用は足した順に実行するので、再構築の始まりの `openGap` は先に終わっている）は、記録を開いている空白区間に関連付ける（§5.4 の「再構築の途中の割り込み」） | 記録は保存の actor のメモリ上に残り、再試行する（§5.4 の「永続化できなかった場合」）。録音には影響しない |
+| `recordPendingInterruption(理由, 時刻, 再構築の世代)` | 割り込みの記録の識別子（UUID。注入した生成器で作る）を作って控え、保存の actor の永続化の操作に、録音中の会議の識別子・割り込みの記録の識別子・理由・事象時刻を渡す（`meeting.json` の `pendingInterruptions`。§5.4）。永続化の完了は待たずに次の副作用へ進む。**依頼は、録音パイプラインの 1 本の順序つきの経路（1 つの消費側が順に `await` する）で保存の actor へ渡し、保存の actor は依頼の順に処理する**（独立した `Task` で投げない。投げると記録の順が入れ替わりうる）。後の依頼は列の末尾に足し、先の記録を置き換えない（§5.4 の「書く時点」、[storage.md](storage.md) §3.1）。**保存の actor は、記録を足す前に、同じ識別子（`interruptionId`）の空白区間の保存がすでに届いているかを自身の状態で確かめ、届いていれば記録を足さない**（その空白区間が割り込みの記録を表している。`openGap` の保存は記録の依頼と別に届きうるので、記録の消費側が止まっている間に空白区間の置き換えの取引が先に届くと、除く記録がまだない。後から記録を足すと、表し終えた記録が `pendingInterruptions` に古いまま残る）。後の `openGap` は、控えた識別子を空白区間の `interruptionId` にする（控えた識別子は、それを使った `openGap` か、下の関連付けで消す）。**先行の副作用**（§5.3 の規則の例外）で、待ち行列を待たずに事象を受け取った時点で実行する。`rebuilding_draining` の `interruptionBegan` では、依頼に**関連付ける再構築の空白区間の識別子（再構築の世代）**を載せ（保存の actor は、記録の `awaitedRebuildGeneration` としてこの値も永続化する。§5.4）、控えた識別子を後の `openGap` に使わない（再構築の `openGap` はすでに並んでいるか済んでいて、割り込みの記録の識別子を持たずに保存する）。依頼は上と同じ順序つきの経路で渡す。**関連付けの判定は保存の actor が行う**（§5.4 の「再構築の途中の割り込み」）: 依頼に載った識別子の空白区間の保存が先に届いていれば、その空白区間が開いていても閉じていても、その空白区間に関連付ける（記録を先に `pendingInterruptions` に残して永続化し、DB の関連付けの取引が確定した後に除く。§5.4）。まだ届いていなければ（再構築の `drainAndFlush`・`openGap` が待ち行列に残っている、または `openGap` の保存の呼び出しがまだ保存の actor に届いていない）、通常の記録（`pendingInterruptions` の 1 件）として書き、**その識別子の空白区間**を待つ印を記録ごとにメモリ上に持つ。後からその識別子の空白区間の保存が届いたら、同じメソッドの中で関連付ける（理由は再構築のもののまま。新しい空白区間を開かない）。識別子の違う空白区間（後の別の再構築のものを含む）には関連付けない。録音パイプラインのメモリ上の状態ではなく保存の actor の状態で判定するので、メモリ上では開いているが保存がまだ届いていない空白区間との前後で食い違わない | 記録は保存の actor のメモリ上に残り、再試行する（§5.4 の「永続化できなかった場合」）。録音には影響しない |
 | `submitMeetingStop(理由)` | 会議の状態遷移へ `stopRequested(理由)` を渡す | 状態の保存の失敗は [storage.md](storage.md) §5 |
 | `report(問題)`・`reportStartFailure(分類)` | 画面へ問題を渡し、ログと計測値に記録する（[architecture.md](architecture.md) §8.2） | — |
 
@@ -1143,12 +1150,12 @@ public struct RecordingTransition: Equatable, Sendable {
 
 | 項目 | 設計 |
 | --- | --- |
-| 形式と置き場所 | `meeting.json` の `pendingInterruption`（`PendingInterruptionRecord`: 識別子（UUID）・事象時刻（壁時計）・理由。開始位置は持たない。[storage.md](storage.md) §3.1）。DB には置かない（起動時の復旧は `meeting.json` を読む。[storage.md](storage.md) §9） |
-| 書く時点 | 割り込みの通知を受け取り、事象時刻を記録して中断通知を予約した直後、排出・確定より前に（副作用 `recordPendingInterruption(理由, 時刻)`。§5.2・§5.3）、保存の actor のメモリ上の状態に入れて `meeting.json` の新しい世代の書き込みを依頼する（[storage.md](storage.md) §5.1）。排出と変換は永続化の完了を待たない |
+| 形式と置き場所 | `meeting.json` の `pendingInterruptions`（`PendingInterruptionRecord` の列。依頼の順。各件は 識別子（UUID）・事象時刻（壁時計）・理由と、再構築の途中の割り込みなら関連付けを待つ空白区間の再構築の世代（`awaitedRebuildGeneration`。ほかは null）。開始位置は持たない。[storage.md](storage.md) §3.1）。DB には置かない（起動時の復旧は `meeting.json` を読む。[storage.md](storage.md) §9） |
+| 書く時点 | 割り込みの通知を受け取り、事象時刻を記録して中断通知を予約した直後、排出・確定より前に（副作用 `recordPendingInterruption(理由, 時刻)`。§5.2・§5.3）、保存の actor のメモリ上の状態に入れて `meeting.json` の新しい世代の書き込みを依頼する（[storage.md](storage.md) §5.1）。排出と変換は永続化の完了を待たない。**依頼は順に処理する:** 録音パイプラインは依頼を 1 本の順序つきの経路で渡し（1 つの消費側が順に `await` する。依頼ごとに独立した `Task` を作らない）、保存の actor は届いた順にメモリ上の状態を更新する。後の依頼は列の末尾に足し、**先の記録を置き換えない**（先の記録の空白区間がまだ永続化されていないうちに置き換えると、その割り込みの記録が失われる）。記録を列から除くのは、下の「空白区間の記録で置き換える取引」と「再構築の途中の割り込み」の関連付けで、同じ識別子の空白区間を足す書き換えの中だけである。**記録を足す前に、同じ識別子の空白区間の保存がすでに届いていれば、足さない**（§5.3 の `recordPendingInterruption`。先に届いた空白区間が記録を表しているので、足すと古い記録が残る）。同じ規則を [storage.md](storage.md) §3.1 に書く |
 | 永続化できなかった場合 | 記録は保存の actor のメモリ上の状態に残る。`meeting.json` はファイル全体の世代で書くので、再試行は「新しい世代の書き込み」である（時間の上限による失敗・失敗の後に新しい世代で書き直す。[storage.md](storage.md) §5.1）。割り込みの開始の処理の上限（5 秒）までに永続化が終わらなくても、停止・再開へ進む |
-| 空白区間の記録で置き換える取引 | 排出が終わって開始位置が決まったら、保存の actor が 1 つのメソッドの中で、メモリ上の状態から `pendingInterruption` を除き、同じ識別子（`interruptionId`）を持つ空白区間を足す。続けて ①DB の取引（`recording_gaps` の行（`interruption_id` つき）と `meetings.total_samples` の更新）→ ②その状態の全体から `meeting.json` の新しい世代を書く（記録の削除と空白区間の追加が 1 つのファイルの置き換えで同時に起きる） |
-| 起動時の復旧での扱い | `pendingInterruption` があり、同じ識別子の空白区間が DB と `meeting.json` のどちらにもなければ、「開始位置が未確定の割り込みの記録」として基本設計 storage.md §8 の規則で空白区間を作る。同じ識別子の空白区間があれば、記録だけを除く（①の後・②の前に落ちた場合） |
-| 再構築の途中の割り込み（`rebuilding_draining` の `interruptionBegan`） | 空白区間の開始位置は再構築の始まりで決まっているので、開始位置の未確定な記録を残さない。`recordPendingInterruption` の処理で、保存の actor が 1 つのメソッドの中で、開いている空白区間（再構築の始まりの `openGap` で開いたもの。理由は `route_change`・`media_reset` のまま変えない）の `interruptionId` に割り込みの記録の識別子を入れ、`pendingInterruption` はメモリ上の状態にも入れない。続けて ①DB の取引（その `recording_gaps` の行の `interruption_id` の更新）→ ②その状態の全体から `meeting.json` の新しい世代を書く。記録が空白区間の件だけで表されるので、どの時点で落ちても `meeting.json` に関連付けのない `pendingInterruption` は残らず、起動時の復旧は空白区間を足さない（①の後・②の前に落ちた場合も、DB の行に同じ識別子があり、上の行の規則で記録だけを除く扱いになる）。割り込みの理由と事象時刻は空白区間に写さない（空白区間の理由と開始は、再構築の始まりのもの）。開いている空白区間がない場合は副作用の順序の前提が破れているので、契約違反としてログに記録し、通常の記録（`pendingInterruption`）として書く（起動時の復旧が空白区間を作る。音声は失わない） |
+| 空白区間の記録で置き換える取引 | 排出が終わって開始位置が決まったら、保存の actor が 1 つのメソッドの中で、メモリ上の状態の `pendingInterruptions` から同じ識別子の記録だけを除き（ほかの記録は残す）、同じ識別子（`interruptionId`）を持つ空白区間を足す。続けて ①DB の取引（`recording_gaps` の行（`interruption_id` つき）と `meetings.total_samples` の更新）→ ②その状態の全体から `meeting.json` の新しい世代を書く（記録の削除と空白区間の追加が 1 つのファイルの置き換えで同時に起きる） |
+| 起動時の復旧での扱い | `pendingInterruptions` の記録を列の順に 1 件ずつ扱う。**記録に `awaitedRebuildGeneration` があり、同じ会議の DB か `meeting.json` にその再構築の世代の空白区間があれば、その空白区間に記録の識別子を関連付けて記録を除く**（下の行の②の取引の確定の前に終了した場合。空白区間の理由・位置・開始は再構築のまま変えず、新しい空白区間と長さが不明の欠落 `interruption_drain` を作らない。関連付けは DB の取引 → `meeting.json` の新しい世代の順で、どちらも同じ結果になる冪等な書き換え）。それ以外で、同じ識別子の空白区間が DB と `meeting.json` のどちらにもなければ、「開始位置が未確定の割り込みの記録」として基本設計 storage.md §8 の規則で空白区間を作る。同じ識別子の空白区間があれば、記録だけを除く（①の後・②の前に落ちた場合）。空白区間のない記録が複数残っていれば、それぞれに同じ規則（基本設計 storage.md §8 の「開始位置が未確定の割り込みの記録」。欠落 `interruption_drain` は記録の識別子ごとに 1 件）を列の順に当てはめ、記録を黙って捨てない |
+| 再構築の途中の割り込み（`rebuilding_draining` の `interruptionBegan`） | 空白区間の開始位置は再構築の始まりで決まっているので、関連付けが確定した後に、開始位置の未確定な記録を残さない。`recordPendingInterruption` の処理で、保存の actor が 1 つのメソッドの中で、依頼に載った識別子（再構築の世代。§5.3）の空白区間（再構築の始まりの `openGap` で開いたもの。開いていても、停止の並びなどですでに閉じていてもよい。理由は `route_change`・`media_reset` のまま変えない）に割り込みの記録の識別子を関連付ける。**記録は、関連付けの前に通常の記録として永続化し、DB の関連付けが確定するまで除かない:** ①記録を、待つ空白区間の再構築の世代（`awaitedRebuildGeneration`）とともに `pendingInterruptions` の末尾に足し（メモリ上の状態）、`meeting.json` の新しい世代を書き、**その書き込みが済むのを待ってから②へ進む**（待つのは保存の actor の中の関連付けの手順だけで、録音パイプラインは待たない。①が失敗したら②へ進まず、上の「永続化できなかった場合」の再試行で①を書き直してから②を行う）→ ②DB の取引（その `recording_gaps` の行の `interruption_id` の更新）→ ③②の取引が確定した後にだけ、メモリ上の状態で記録を除いてその空白区間の `interruptionId` に識別子を入れ、その状態の全体から `meeting.json` の新しい世代を書く。②は①の書き込みが済んだ後にだけ始まるので、②の取引の確定より前に失敗・終了した場合は、記録が `meeting.json` の `pendingInterruptions` に残る（①の書き込みの前・途中に終了した場合は、関連付けもまだ始まっておらず、上の「書く時点」の永続化が済んでいない記録と同じ扱いになる）。②が失敗した場合は、記録を除かずに「その識別子の空白区間を待つ」印（下）を持ったままにし、空白区間の保存の再試行（§5.3 の `openGap`。次の Chunk の確定のたび）と同じ契機で②から再試行する。終了した場合は、起動時の復旧が上の行の規則で扱う（記録の `awaitedRebuildGeneration` の空白区間が DB か `meeting.json` に保存済みなら、その空白区間に関連付けて記録を除き、空白区間も長さが不明の欠落も新しく作らない。その空白区間がどちらにも保存されていなければ、開始位置が未確定の割り込みの記録として空白区間を作る。どちらでも割り込みの記録は失われず、1 つの割り込みに空白区間が 2 つできない）。②の後・③の前に落ちた場合は、DB の行に同じ識別子があり、上の行の規則で記録だけを除く扱いになる。割り込みの理由と事象時刻は空白区間に写さない（空白区間の理由と開始は、再構築の始まりのもの）。**判定は保存の actor が、自身の状態で行う**（依頼に載った空白区間の識別子による。「開いている空白区間」や「次に届く再構築の空白区間」で選ばない）。**その識別子の空白区間の保存がまだ届いていないとき**（`recordPendingInterruption` は先行の副作用なので、再構築の排出の途中に届いた割り込みでは、空白区間がまだない。録音パイプラインのメモリ上では `openGap` が済んでいても、その保存の呼び出しより先に関連付けの依頼が届きうる。§5.3）は、通常の記録（`pendingInterruptions` の 1 件）として書き、「その識別子の空白区間を待つ」印を記録ごとにメモリ上に持つ（ログに記録する）。後から同じ会議の同じ識別子の空白区間の保存が届いたら（識別子の違う、後の別の再構築の空白区間には関連付けない）、その空白区間に上の②・③の順で関連付ける（DB の取引が確定するまで記録を除かない。新しい空白区間を開かない）。その保存の前に終了した場合は、その記録が `pendingInterruptions` に残り（後の割り込みの記録が足されても置き換えられない）、起動時の復旧が上の行の規則で扱う（待つ世代の空白区間が保存されていなければ空白区間を作る。保存が終了の直前に済んでいれば、その空白区間に関連付ける。割り込みの記録（メタデータ）は失われない。待つ印はメモリ上だけだが、待つ世代は記録の `awaitedRebuildGeneration` に残る。この行が守るのは記録だけで、終了の時点でまだ Chunk として保存していない音声（リングバッファ・組み立て中の音声）は失われうる。失う範囲は強制終了と同じ上限による。NFR-REL-04） |
 
 ---
 
@@ -1199,6 +1206,7 @@ public struct RecordingTransition: Equatable, Sendable {
 
 - 文言は String Catalog の固定の文で、**差し込む値を持たない**（会議タイトル・経過時間を入れない。SEC-PLT-07）。`InterruptionNoticeScheduling` の引数は秒数だけである。
 - 通知の権限がない場合、`schedule` は `false` を返す。録音は続け、画面にお知らせ（`notifications_denied`）を出す。権限の要求は初回説明で行う（[ui.md](ui.md) §4.1）。
+- 同意確認の画面は、録音の開始の前に `isAuthorized()`（`UNUserNotificationCenter.notificationSettings()` の `authorizationStatus` が許可を表すか）で権限の有無を読み、ない場合に警告と設定アプリへの導線を出す（[ui.md](ui.md) §4.2）。開始は妨げない。
 - 短い割り込み（60 秒以内に再開できた）では、取り消しが間に合うので通知は出ない。
 - 予約は、割り込みの開始の副作用の先頭に置く（§5.2）。排出や確定の途中でアプリがサスペンドされても、通知が届く。
 
@@ -1287,7 +1295,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | 5 | リングバッファの順序 | 未処理の音声が残る間に 2 回あふれさせ、あふれの記録が音声の間の正しい位置に出ること。連続するあふれが 1 組になること | NFR-PRF-01 |
 | 6 | 記録列の満杯 | 記録列が満杯の間、空きがあっても受け付けずに数え続けること | NFR-PRF-01 |
 | 7 | 折り返しと通過帯域 | 48 kHz・44.1 kHz の 12 kHz 正弦波で、4 kHz の成分が −40 dB 以下。1 kHz・3 kHz の振幅が ±0.5 dB 以内。取り出しの大きさを変えても結果が同じ | TST-AUD-02 |
-| 8 | 遷移の表の網羅 | 9 つの段 × 16 種類の事象。表の 53 通りだけが許されること。`capturing`・`preparing` の `resumeDenied` が `earlyResumption` を消し、その後の窓の内側の割り込みが自動で再開しないこと。割り込みの遷移（`rebuilding_draining` の `interruptionBegan` を含む）が `stopInput` より前に `recordPendingInterruption(理由, 時刻)` を指示すること。`rebuilding_draining` の割り込みが `openGap` を指示しないこと。`preparing` で割り込みを受けると最初のバッファを待たずに `interrupted_draining` へ進み、遅れた時間切れ（`startFailed`）が拒否されて会議が消えないこと。再開の勧めが開始より先に届く順序（窓の内側）で、排出の後に `interrupted_resuming` へ進むこと。再開の直後に重複した勧めが届き、窓の内側で次の割り込みが来た場合に、再開を試みて失敗すれば `interrupted_waiting` へ進むこと。窓の外の古い勧め・前面への復帰（`resumeRequested`）の後の割り込みが自動で再開しないこと。再構築の遷移が `stopInput` より前に `scheduleNotice` を指示し、成功で取り消されること | TST-INT-01〜05、TST-GEN-06 |
+| 8 | 遷移の表の網羅 | 9 つの段 × 16 種類の事象。表の 53 通りだけが許されること。`capturing`・`preparing` の `resumeDenied` が `earlyResumption` を消し、その後の窓の内側の割り込みが自動で再開しないこと。割り込みの遷移（`rebuilding_draining` の `interruptionBegan` を含む）が `stopInput` より前に `recordPendingInterruption(理由, 時刻, 再構築の世代)` を指示すること（`rebuilding_draining` では、再構築の始まりの `openGap` に載せた世代と同じ値。それ以外は nil）。`rebuilding_draining` の割り込みが `openGap` を指示しないこと。（結合）`recordPendingInterruption` が先行の副作用として実行されること: 再構築の始まりの `drainAndFlush` を差し替えで止めた状態で割り込みを届けると、排出の完了を待たずに保存の actor へ記録の永続化が依頼されること。その後に排出を進めると、再構築の空白区間の保存が届いた時点で保存の actor が記録を関連付け、理由 `route_change`・`media_reset` のまま 1 つの空白区間になり、`pendingInterruptions` に記録が残らないこと。録音パイプラインでは `openGap` が済んだが保存の呼び出しを差し替えで止めている間に割り込みが届く順序（関連付けの依頼が空白区間の保存より先に保存の actor に届く）でも、同じく 1 つの空白区間になること。依頼に載った識別子の空白区間がすでに閉じて保存されていても、その空白区間に関連付くこと。識別子の違う空白区間（後の別の再構築のもの）の保存が届いても関連付かないこと。排出を止めたまま終了させた場合に、起動時の復旧が記録から空白区間を作ること。先の割り込みの記録の空白区間の保存を差し替えで止めている間に後の割り込みの記録を届けても、先の記録が `pendingInterruptions` から除かれず（後の記録は末尾に足される）、空白区間の保存が届いた記録だけが除かれること。その状態で終了させると、起動時の復旧が残った記録を列の順にそれぞれ扱い、どちらの記録も黙って失われないこと。`preparing` で割り込みを受けると最初のバッファを待たずに `interrupted_draining` へ進み、遅れた時間切れ（`startFailed`）が拒否されて会議が消えないこと。再開の勧めが開始より先に届く順序（窓の内側）で、排出の後に `interrupted_resuming` へ進むこと。再開の直後に重複した勧めが届き、窓の内側で次の割り込みが来た場合に、再開を試みて失敗すれば `interrupted_waiting` へ進むこと。窓の外の古い勧め・前面への復帰（`resumeRequested`）の後の割り込みが自動で再開しないこと。再構築の遷移が `stopInput` より前に `scheduleNotice` を指示し、成功で取り消されること | TST-INT-01〜05、TST-GEN-06 |
 | 9 | 古い世代 | 世代の合わない完了が、どの段でも拒否されること。入力の閉鎖の手続きの①の後に、閉鎖した世代のリングバッファへ書いたサンプル（印を立てる前に印を読んだ tap の書き込みを模す）が、Chunk に入らずに捨てられること | TST-GEN-05 |
 | 10 | 割り込みの開始の並び | 通知の予約が先頭、空白区間の開設が短い Chunk の確定の後にあること。排出の途中で届いた再開の要求が保留され、排出の完了で再開が始まること。保留の後に `resumeDenied` が届くと保留が取り消され、`interruptedNotResumed` が報告され、排出の完了で `restart` せずに `interrupted_waiting` へ進むこと | TST-INT-01 |
 | 11 | 再開の失敗 | 4 つの段のそれぞれで失敗させ、入力の停止・保持分の破棄・無効化が指示されること。通知の予約し直しが `cancel_notice`・`close_gap` のそれぞれで指示され、①・②（セッション・入力）の失敗では指示されないこと（§5.3） | TST-INT-02 |
@@ -1299,6 +1307,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | 17 | 割り込みと再開（結合） | 差し替えたセッションで割り込みを流す。割り込み前の音声が短い Chunk になり、再開後のサンプルが次の連番の Chunk に入り、空白区間の長さが手動の時計で進めた分になること | TST-INT-01、FR-INT-01 |
 | 18 | 開始の失敗・開始の取り消し（結合） | 入力の開始を失敗させる・最初のバッファを届けない。`idle` に戻り、無効化が呼ばれ、会議が残らないこと。`preparing` で停止を要求すると、`stop_requested` を経ずに同じ後始末で `idle` に戻り、その後に届いた最初のバッファ・開始の失敗が拒否されること。入力の開始の呼び出しを戻さないまま停止すると、閉鎖の手続きが行われ、後始末の前の `startRequested` が拒否されること。差し替えたセッションの `configureAndActivate()` を戻さないまま停止すると、時計の注入で `sessionDeactivateTimeoutMs` を過ぎた後に `stopCompleted` が届き、問題 `microphone_close_unconfirmed` が出ること。その後に有効化を戻すと、並べた無効化がその後に実行されること（停止の並びはそれを待たない）。次の録音の有効化が、その無効化より前に実行されないこと | SEC-PRV-02 |
 | 19 | 単体での再生（結合） | 保存した Chunk を `AVAudioFile` で開き、長さが記録と一致すること | TST-AUD-04 |
+| 20 | 割り込みの記録と空白区間の順序（結合） | 保存の actor の差し替えで依頼の届く順を決める。①通常の割り込みで、同じ識別子の空白区間の保存（置き換えの取引）を記録の依頼より先に届けても、後から届いた記録が `pendingInterruptions` に足されず、`meeting.json` の最新の世代にその識別子の記録が残らないこと。②再構築の途中の割り込みで、空白区間の保存が先に届いている場合、記録が先に `pendingInterruptions` に足されて `meeting.json` の書き込みが依頼され、`meeting.json` の書き込みが済むまで DB の関連付けの取引が始まらず（書き込みを失敗させると取引が行われず、書き直しの後に行われること）、DB の関連付けの取引を失敗させる・取引の確定の前に終了させると `meeting.json` に記録が `awaitedRebuildGeneration` つきで残り（終了の後の起動時の復旧で、保存済みの再構築の空白区間に関連付けられ、新しい空白区間も長さが不明の欠落 `interruption_drain` も作られず、記録が失われないこと。再構築の空白区間の保存の前に終了させた場合は、開始位置が未確定の割り込みの記録として空白区間が 1 つだけ作られること）、取引が確定した後にだけ記録が除かれて空白区間の `interruptionId` に入ること。②で取引を失敗させた後、次の Chunk の確定で関連付けが再試行されること | TST-INT-01、NFR-REL-04 |
 
 ### 11.2 合成音声と差し替え
 
@@ -1360,6 +1369,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | FR-REC-04、INV-08、TST-AUD-06 | 録音パイプライン / TST-AUD-06 壁時計を動かしても Chunk の位置は変わらない | MinutesApplicationTests | 未実装 |
 | NFR-PRF-01 | リングバッファ / NFR-PRF-01 未処理の音声が残る間に 2 回あふれても… | MinutesAudioTests | 未実装 |
 | FR-INT-01・02、TST-INT-01 | 録音セッションの状態遷移 / TST-INT-01 表にある遷移は許され… | MinutesDomainTests | 未実装 |
+| FR-INT-01、TST-INT-01、NFR-REL-04 | 割り込みの記録 / TST-INT-01 空白区間の保存が先に届いた割り込みの記録は足さない、NFR-REL-04 再構築の空白区間への関連付けは DB の取引の確定まで記録を除かない（§11.1 の 20） | MinutesStorageTests | 未実装 |
 | FR-INT-02、TST-INT-02 | 録音セッションの状態遷移 / TST-INT-02 空白区間を閉じる段で再開に失敗したら… | MinutesDomainTests | 未実装 |
 | FR-INT-03、FR-REC-08、TST-INT-03 | 録音セッションの状態遷移 / TST-INT-03 構成の変わらない経路の変更は記録だけを指示する | MinutesDomainTests | 未実装 |
 | FR-INT-03・05、TST-INT-04 | 録音セッションの状態遷移 / TST-INT-04 使える入力がなければ no_input で停止する | MinutesDomainTests | 未実装 |
@@ -1396,7 +1406,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | 中断通知の文言と予約までの時間 | 題名「録音が中断しています」、本文「アプリを開くと再開を試みます。」、60 秒。差し込む値は持たない | §7 |
 | 割り込みの開始の処理（停止要求がない場合を含む）・再構築の④（作り直しと入力の開始の呼び出し）・再構築の途中に届いた停止の待機・割り込みの終了の①〜④の呼び出しの待機・停止の経路で空白区間を閉じる処理の待機・割り込みの終了の②の後で④の前に届いた停止での末尾の Chunk の確定の待機の時間の上限（§5.1） | 順に 5 秒・3 秒・5 秒・3 秒（1 つごと）・5 秒・5 秒。`RecordingTuning` の値で、注入した `Scheduler` で測る | §2・§5.4 |
 | 入力の閉鎖の手続き（§5.1）の手段（戻っていない呼び出しを待たずに入力を閉じ、閉じたことを確かめる方法）と時間の上限 | 世代ごとの閉鎖の印（原子操作）で tap がサンプルを捨て、取り出し側が印の設定と同じ排他の中で閉鎖済みの世代のサンプルを Chunk に渡さずに捨て（印を読んだ後の tap の書き込みも Chunk に入らない）、`AudioInput.close(generation:)` で停止と取り外しを指示し、`isClosed(generation:)` で入力の停止と tap の取り外しを確かめてからセッションを無効化する。上限 2 秒。確かめられなければ `microphone_close_unconfirmed` を表示して確認を続ける | §5.4 |
-| 割り込みの記録（事象時刻・理由・未確定の開始位置）の形式と置き場所（§5.1。起動時の復旧が読む。[storage.md](storage.md) §8）。永続化できなかった割り込みの記録のメモリ上の保持と再試行、空白区間の記録で置き換える取引の形（§5.1） | `meeting.json` の `pendingInterruption`（識別子・事象時刻・理由）。保存の actor のメモリ上に持ち、再試行は `meeting.json` の新しい世代の書き込み。置き換えは、メモリ上で記録を除いて同じ識別子の空白区間を足し、DB の取引 → `meeting.json` の 1 回の置き換えで行う | §5.4、[storage.md](storage.md) §3.1・§5.1 |
+| 割り込みの記録（事象時刻・理由・未確定の開始位置）の形式と置き場所（§5.1。起動時の復旧が読む。[storage.md](storage.md) §8）。永続化できなかった割り込みの記録のメモリ上の保持と再試行、空白区間の記録で置き換える取引の形（§5.1） | `meeting.json` の `pendingInterruptions`（識別子・事象時刻・理由の列。後の記録で先の記録を置き換えない）。保存の actor のメモリ上に持ち、再試行は `meeting.json` の新しい世代の書き込み。置き換えは、メモリ上で同じ識別子の記録だけを除いて同じ識別子の空白区間を足し、DB の取引 → `meeting.json` の 1 回の置き換えで行う | §5.4、[storage.md](storage.md) §3.1・§5.1 |
 
 ---
 
@@ -1416,7 +1426,7 @@ public struct RecordingTransition: Equatable, Sendable {
 | 簡易 VAD の数値（−60 dBFS・0.15・200 ms・100 ms） | 本書で定めた設計値。Minutes P1 の実装とは照合していない（参照元のリポジトリが手元にない） | 文字起こしの結果と突き合わせて見直す。P2 で FR-STT-10 に使う前に再確認する |
 | category `record`・mode `default` が会議の録音に最適 | 基本設計 §11 のまま | 実機で比較して記録する |
 | `activate()`・`deactivate(options:)`（iOS 27 の非同期の API）の所要時間 | 確かめていない | 計測値（開始までの時間）で見る |
-| 2026-11-27〜30 に変えたコード片（§2 の `RecordingTuning`・`ConsentConfirmation` の注記、§3 の `AudioInput`・`CaptureSink`、§4.1 の `RingRead`・`CaptureHostTime`・`CaptureRingBuffer`（取り込みの時刻。11-30 に届いた時刻の印を追加）、§4.2 の `EngineAudioInput`、§4.5 の `WAVHeader.validate`、§5.1 の `RecordingEvent.resumptionRecommended`・`RecordingSession.earlyResumption`・`RecordingEffect.recordPendingInterruption`、§5.2 の `capturing`、11-30 に足した `RecordingTuning.sessionDeactivateTimeoutMs`）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 録音の実装の最初に確かめる |
+| 2026-11-27〜30 に変えたコード片（§2 の `RecordingTuning`・`ConsentConfirmation` の注記、§3 の `AudioInput`・`CaptureSink`、§4.1 の `RingRead`・`CaptureHostTime`・`CaptureRingBuffer`（取り込みの時刻。11-30 に届いた時刻の印を追加）、§4.2 の `EngineAudioInput`、§4.5 の `WAVHeader.validate`、§5.1 の `RecordingEvent.resumptionRecommended`・`RecordingSession.earlyResumption`・`RecordingEffect.recordPendingInterruption`、§5.2 の `capturing`、11-30 に足した `RecordingTuning.sessionDeactivateTimeoutMs`、12-01 に足した §3.1 の `InterruptionNoticeScheduling.isAuthorized()`）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 録音の実装の最初に確かめる |
 | tap に届くバッファのホスト時刻を、空白区間の長さに使う単調時計の値に直せる（§4.1 の取り込みの時刻） | 確かめていない。tap はホスト時刻をそのまま渡し（§4.2）、リングバッファは最初のフレームの値を 1 回だけ記録して `read` の結果で返す（§4.1）。単調時計の値への直し方は決めていない: ホスト時刻はスリープ中に進まない時計なので、直し方（取り込みの直後に両方の時計を読んで差を足すなど）を実装で決める。ホスト時刻が無効なときに tap が読む `mach_absolute_time()` が、`AVAudioTime` のホスト時刻と同じ時計であること、無効になる頻度も確かめていない（計測値で数える） | 録音の実装（Mac）と TST-DEV-02（数分の中断の空白区間の長さ） |
 | §5.4 の待機の時間の上限（5 秒・3 秒・2 秒）が妥当 | 設計値 | TST-DEV-01・02 の結果で見直す |
 | 戻っていない入力の開始の呼び出しの外から、入力を止めて閉じたことを確かめられる（§5.4 の②・③） | OS の実装による。確かめていない | 録音の実装（Mac）と TST-DEV-02 |

@@ -88,6 +88,8 @@ flowchart TB
 
 [dev-environment.md](dev-environment.md) §11.1 の内容を、次のとおり確定する（作業単位 2 でこの内容のファイルを作る）。Swift 6.4.2 でビルドとテストが通ることを確かめた。
 
+<!-- file: Packages/MinutesKit/Package.swift -->
+
 ```swift
 // swift-tools-version: 6.4
 import PackageDescription
@@ -106,7 +108,7 @@ let package = Package(
             targets: [
                 "MinutesDomain", "MinutesApplication", "MinutesStorage",
                 "MinutesAudio", "MinutesTranscription", "MinutesSystem",
-            ]
+            ],
         ),
         .library(name: "MinutesTestSupport", targets: ["MinutesTestSupport"]),
     ],
@@ -121,30 +123,30 @@ let package = Package(
         .testTarget(
             name: "MinutesDomainTests",
             dependencies: ["MinutesDomain", "MinutesTestSupport"],
-            swiftSettings: strict
+            swiftSettings: strict,
         ),
         .testTarget(
             name: "MinutesApplicationTests",
             dependencies: ["MinutesApplication", "MinutesTestSupport"],
-            swiftSettings: strict
+            swiftSettings: strict,
         ),
         .testTarget(
             name: "MinutesStorageTests",
             dependencies: ["MinutesStorage", "MinutesTestSupport"],
-            swiftSettings: strict
+            swiftSettings: strict,
         ),
         .testTarget(
             name: "MinutesAudioTests",
             dependencies: ["MinutesAudio", "MinutesTestSupport"],
-            swiftSettings: strict
+            swiftSettings: strict,
         ),
         .testTarget(
             name: "MinutesTranscriptionTests",
             dependencies: ["MinutesTranscription", "MinutesTestSupport"],
-            swiftSettings: strict
+            swiftSettings: strict,
         ),
     ],
-    swiftLanguageModes: [.v6]
+    swiftLanguageModes: [.v6],
 )
 ```
 
@@ -861,7 +863,7 @@ public actor RecordingPipelineSkeleton {
 | 保存 | `StorageFailure` | 種類（`StorageFailureKind` 11 種）・段（`StorageStage` 16 種）・OS の結果コード | 下のコード |
 | 確定 | `FinalizationBlocker` | 欠番・ファイル欠損・不正なヘッダ・隔離・ハッシュ不一致・メモリ上の未保存・失われた未保存・確定中（登録も未保存の記録もない）・長さが不明な欠落 | [storage.md](storage.md) §6 |
 | 文字起こし | `TranscriptionFailureClass` | 基本設計 transcription.md §4.2 の 7 分類 | [transcription.md](transcription.md) §5 |
-| 書き出し | `ExportFailure` | 録音中・削除中・容量不足・上限超過・長さが不明な欠落・範囲の不整合・版の破損・中止・保存の失敗 | [export.md](export.md) §3 |
+| 書き出し | `ExportFailure` | 録音中・削除中・容量不足・上限超過・長さが不明な欠落・位置が不明な Chunk・範囲の不整合・版の破損・中止・保存の失敗 | [export.md](export.md) §3 |
 | 永続データ | `PersistedDataError` | 形式の版・不正な値・欠けた項目・壊れた形式 | §3.2 |
 
 ```swift
@@ -944,14 +946,16 @@ public enum RecordingIssue: Equatable, Sendable {
 | DB を退避して作り直し、照合でハッシュの合わない Chunk・ハッシュの記録を読めない Chunk・作り直した会議で隔離した書きかけが 3 つとも 0 件 | `database_rebuilt` | ファイルから作り直した。傷んだ Chunk・隔離した書きかけは見つからなかった（欠けている Chunk・ファイルは数えていないので、「録音は無事」と言わない。欠けている範囲は確定待ちの表示で示す） |
 | DB を退避して作り直し、照合でハッシュの合わない Chunk・ハッシュの記録を読めない Chunk・作り直した会議で隔離した書きかけのどれかが 1 件以上（件数は復旧の結果の 3 つの数の和。[storage.md](storage.md) §9） | `database_rebuilt_damaged` | 「録音は無事」と言わない。傷んだ Chunk・復元できなかった書きかけ（件数を示す）が見つかった。残りは無事 |
 | エンジンの可否が `available` 以外 | `engine_unavailable` | 文字起こしを使えないことは、録音に影響しない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない） |
-| 文字起こしの延期（高温・低電力・録音中） | `transcription_deferred` | 録音は無事 |
+| 文字起こしの延期（高温・低電力・録音中） | `transcription_deferred` | 文字起こしを見合わせても、録音は変わらない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない） |
 | `transcribe_chunk` が `failed` | `transcription_segment_failed` | 文字起こしの失敗は、録音を変えない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない）。その区間は再試行できる |
 | `merge_transcript` が `failed` | `merge_failed` | 文字起こしの結果をまとめる失敗は、録音を変えない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない）。以前の版を表示している |
 | 版のファイルの照合の失敗・`ExportFailure.transcriptVersionRejected` | `transcript_version_rejected` | 版のファイルが使えないことは、録音を変えない（欠落を承知して確定した会議もあるので、「録音は無事」と言わない）。再文字起こしで作り直せる |
 | `ExportFailure.insufficientSpace` | `export_insufficient_space` | 書き出しを始めていないので、アプリの中の録音は変わっていない（欠落のある会議でも起きるので、「録音は無事」と言わない） |
 | 書き出し前のハッシュ不一致 | `export_integrity_warning` | 録音の一部が保存時と異なる |
-| `ExportFailure` の録音中・削除中・上限超過・範囲の不整合 | `export_unavailable` | 録音は無事 |
-| `ExportFailure.unknownLengthLoss` | `export_audio_missing` | 「録音は無事」と言わない。長さの分からない欠落があり、その部分の音声は失われている。録音一式なら書き出せる |
+| 録音一式の書き込みで、検証の後に中身が変わった Chunk（[export.md](export.md) §3.1 の手順 9） | `export_changed_during_export` | 「録音は無事」と言わない。検証の後・書き込みまでに録音の一部が変わった。書き出したファイルには変わった後の内容が入り、目録に印を付けた。共有するかを選べる |
+| `ExportFailure` の録音中・削除中・上限超過・範囲の不整合 | `export_unavailable` | 書き出しを始めていないので、アプリの中の録音は変わっていない（欠落のある会議でも起きるので、「録音は無事」と言わない） |
+| `ExportFailure.unknownLengthLoss` | `export_audio_missing` | 「録音は無事」と言わない。長さの分からない欠落があり、連結した録音にできない。その部分の音声は失われている。録音一式なら書き出せる |
+| `ExportFailure.unknownChunkPosition` | `export_audio_position_unknown`（`alsoUnknownLengthLoss` が真なら `export_audio_missing` も並べて出す） | 「録音は無事」と言わない。会議の中の位置が分からない録音があり、連結した録音にできない。その録音のファイルが残っているとは言わない（ファイルが失われた位置の分からない録音もある。[storage.md](storage.md) §3.3 の `audio_chunks`）。録音一式なら書き出せる（ファイルが残っていてヘッダの検証に通り、必要な選択（ハッシュの記録がない・読めないものは含める、合わないものは続ける）が済んだものは入る。ファイルが失われたもの・ヘッダが不正なもの・含めないと選んだものは目録の欠落に載る）。長さの分からない欠落も同時にあれば、その部分の音声が失われていることも伝える（[export.md](export.md) §3.1 の手順 6） |
 | `ExportFailure.cancelled`・`storage` | `export_failed` | 録音の無事を言わない（欠落のある会議でも起きる）。書き出しの失敗・中止で、アプリの中の録音と文字起こしは書き出しの前から変わっていない |
 | 削除の完了を確認できない | `deletion_incomplete` | 次の起動で続きを行う |
 
@@ -1268,6 +1272,7 @@ struct MeetingStateMachineTests {
 | テストの名前 | SwiftFormat の `swiftTestingTestCaseNames` は、`@Test("表示名") func name()` を、表示名をそのまま関数名にした形（バッククォートで囲んだ名前）へ書き換える。書き換えた後の名前が日本語で始まると、SwiftLint の `identifier_name` が失敗する | `.swiftformat` に `--disable swiftTestingTestCaseNames` を足し、§11.1 の表示名の形に固定する |
 
 - 直すときは、[dev-environment.md](dev-environment.md) §6・§7 の本文とコード片、`tools/lint-fixtures/` の試験を同じ作業で直し、`scripts/test-lint-rules.py` と `scripts/test-checks.py` を通す。検査を弱める変更ではなく、2 つの道具の向きを揃える変更である。
+- **2 つとも解消した（2026-12-02。作業単位 2）。** `.swiftlint.yml` に `trailing_comma` の `mandatory_comma: true`、`.swiftformat` に `--disable swiftTestingTestCaseNames` を足した。`tools/lint-fixtures/trailing_comma/` に違反例と正常例を置き、`scripts/test-lint-rules.py` の `CONFIGURED_RULES`（既定から設定を変えた組み込みの規則。テストコードでも外さない）で試験する。`mandatory_comma` を外すと規則の試験が失敗することを確かめた。
 - 直すまでの間、Swift のテストコードは追加しない（最初のテストを書く前に直す）。
 - このほかに、SwiftLint の既定の規則で次が失敗することを確かめた。規則は変えず、コードの側で守る: 識別子は 3 文字以上（`ui`・`id`・`db` は不可）、タプルは 2 要素まで、1 行は 120 文字まで。
 
@@ -1367,7 +1372,7 @@ struct MeetingStateMachineTests {
 
 満たす要件: TST-GEN-03 ／ 決定: UD-06
 
-状態はすべて「未実装」である（実装の作業で、テスト名と状態を書き換える）。
+状態は、実装したものを除いて「未実装」である（実装の作業で、テスト名と状態を書き換える）。
 
 | 要件 | テスト（Suite / 表示名の先頭） | 置き場所 | 状態 |
 | --- | --- | --- | --- |
@@ -1375,7 +1380,7 @@ struct MeetingStateMachineTests {
 | FR-INT-05、TST-INT-07 | 会議の状態遷移 / TST-INT-07 停止の遷移は停止理由の記録を指示する | MinutesDomainTests | 未実装 |
 | FR-REC-04、INV-08、TST-AUD-06 | 時間軸 / TST-AUD-06 空白の直前で終わる区間には… | MinutesDomainTests | 未実装 |
 | FR-REC-06 | 時間軸 / FR-REC-06 経過時間は累積サンプル数と… | MinutesDomainTests | 未実装 |
-| SEC-INP-01、TST-SEC-06 | ID と検証 / TST-SEC-06 UUID の形式でない文字列は… | MinutesDomainTests | 未実装 |
+| SEC-INP-01、TST-SEC-06 | ID と検証 / TST-SEC-06 UUID の形式でない文字列は拒否される（SEC-INP-01）、TST-SEC-06 小文字の UUID は受け付け、同じ表記に戻る（SEC-INP-01） | MinutesDomainTests（`MeetingIDTests`） | 通過（2026-12-02。Mac の `swift test` とシミュレータ。実装は `init?(validating:)` と `description` だけ。`init(_:)` は使うテストを書くとき、`Codable` は §13.1 の 3 で足す） |
 | SEC-INP-03、TST-RCV-04 | ID と検証 / TST-RCV-04 範囲外の連番を含む永続データは… | MinutesDomainTests | 未実装 |
 | SEC-LOG-02・03、TST-SEC-07 | ログ / TST-SEC-07 欄は閉じた列挙型と数値だけから… | MinutesDomainTests | 未実装 |
 | SEC-LOG-04 | エラー / SEC-LOG-04 エラーの値は文字列・パス・日時を持たない | MinutesDomainTests | 未実装 |
@@ -1407,7 +1412,7 @@ struct MeetingStateMachineTests {
 | --- | --- | --- |
 | 型・protocol の名称と、Package のターゲット分割を確定する | ターゲットを 7 つに分けた。注入点の protocol・本番の実装・差し替えの名前を確定した | §2・§6 |
 | 録音パイプラインを起こす合図の方式を確定する（§4） | 周期的な合図（100 ms）を非同期の列で受け取る。停止・割り込みの排出は合図を待たない | §7.2 |
-| エラー分類の列挙と、利用者向けの文言への写像を確定する（§8） | 7 つの型に分類し、29 種の問題の種類へ網羅的に写す。文言は ui.md §6 | §8 |
+| エラー分類の列挙と、利用者向けの文言への写像を確定する（§8） | 7 つの型に分類し、31 種の問題の種類へ網羅的に写す。文言は ui.md §6 | §8 |
 | 型付きログのイベント一覧と、各値の privacy 指定を確定する（BD-ARC-06） | 41 イベント。名前と欄は public、会議 ID はハッシュで伏せる | §9 |
 | 要件 ID ↔ テストの対応表を文書ごとに作る | 本書の対応表を作った。ほかの 5 文書もそれぞれ持つ | §14 |
 
@@ -1427,7 +1432,7 @@ struct MeetingStateMachineTests {
 | 型付きの `throws` を protocol の要件に使った場合の、差し替えの書きやすさ | `FreeSpaceProviding` の 1 つでだけ確かめた | 共通基盤の実装。書きにくければ `Result` を返す形に改める |
 | Mac 上の `swift test` と、シミュレータ・実機で結果が一致する | Mac でだけ実行した | 作業単位 2（シミュレータでの実行）、各実機試験 |
 | 2026-11-27・28 に変えたコード片（§7.2 の `RecordingPipelineSkeleton` の `deinit`、§8.1 の `RecordingStartFailure`・`RecordingIssue`、§8.2 の写像）がビルドできる | ビルドしていない | 共通基盤の実装 |
-| §11.2 の直し方で、2 つの検査が両立する | 直した設定では確かめていない（SwiftFormat の側は、規則を無効にして整形できることだけを確かめた） | 作業単位 2 の最初 |
+| §11.2 の直し方で、2 つの検査が両立する | 確かめた（2026-12-02）。直した設定で `MeetingIDTests` と Package.swift が整形・静的解析の両方を通る。SwiftFormat は関数呼び出しの複数行の引数にも末尾カンマを付ける（SwiftLint の `trailing_comma` はコレクションだけが対象で、矛盾しない） | — |
 
 ---
 
