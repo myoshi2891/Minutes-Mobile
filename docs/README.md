@@ -12,7 +12,7 @@ MinutesMobile（iPhone 向け・端末内完結の議事録アプリ）の設計
 | 要件定義 | [01-requirements/test-requirements.md](01-requirements/test-requirements.md) | 初版（2026-11-14） | シフトレフトのテスト要件（TST）・必須異常系シナリオ・CI ゲート |
 | 要件定義 | [01-requirements/dependencies-and-costs.md](01-requirements/dependencies-and-costs.md) | 初版（2026-11-14） | 依存・ライセンス・費用の台帳（COST）。有償項目の確認状況 |
 | 基本設計 | [02-basic-design/README.md](02-basic-design/README.md) | 初版（2026-11-15） | 基本設計書の索引。MVP の 7 文書（アーキテクチャ・録音・保存・文字起こし・画面・書き出し・開発環境）と、未解決事項の解決状況 |
-| 詳細設計 | [03-detailed-design/README.md](03-detailed-design/README.md) | 初版（2026-11-16。実装前） | 詳細設計書の索引。MVP の 7 文書（開発環境と検査・アーキテクチャ・録音・保存・文字起こし・画面・書き出し）。[dev-environment.md](03-detailed-design/dev-environment.md) の検査基盤だけ実装済みで、残り 6 文書は実装より先に作った（UD-10）。各作業単位の実装の直前に、該当する文書を再確認して改訂する |
+| 詳細設計 | [03-detailed-design/README.md](03-detailed-design/README.md) | 初版（2026-11-16）。実装中（dev-environment は実装済み、architecture は 2026-12-06 から） | 詳細設計書の索引。MVP の 7 文書（開発環境と検査・アーキテクチャ・録音・保存・文字起こし・画面・書き出し）。[dev-environment.md](03-detailed-design/dev-environment.md) の検査基盤とプロジェクト設定は実装済み、[architecture.md](03-detailed-design/architecture.md) の共通基盤は実装中（2026-12-06）。残り 5 文書を含む 6 文書は実装より先に作った（UD-10）。各作業単位の実装の直前に、該当する文書を再確認して改訂する |
 | 試験記録 | [04-test-records/README.md](04-test-records/README.md) | 様式のみ（2026-11-16） | 実機試験の記録の規則と様式。記録はまだない |
 | 試験記録 | [04-test-records/check-self-tests.md](04-test-records/check-self-tests.md) | 記録中（2026-11-20） | 検査の自己試験が効いていることの確認（突然変異）の記録。[dev-environment.md](03-detailed-design/dev-environment.md) §17.2 から移した |
 | 試験記録 | [04-test-records/device-test-design.md](04-test-records/device-test-design.md) | 土台（2026-11-17。実装前） | 実機手動試験のテスト設計書。プログラムで確かめられない観点の一覧・機材・試験ケースの骨子・実施の順序。手順の細部は各作業単位の実装の後に足す |

@@ -11,7 +11,7 @@
 | 順 | 文書 | 対応する基本設計 | 状態 |
 | --- | --- | --- | --- |
 | 1 | [dev-environment.md](dev-environment.md) | [dev-environment.md](../02-basic-design/dev-environment.md) | 初版（2026-11-16）。検査基盤とプロジェクト設定（作業単位 2。2026-12-02）を実装し、動かして確かめた。長いスクリプトの全文のコード片は分冊 [dev-environment-scripts.md](dev-environment-scripts.md)（2026-11-21）、`.swiftlint.yml` の全文は分冊 [dev-environment-lint.md](dev-environment-lint.md)（2026-12-02） |
-| 2 | [architecture.md](architecture.md) | [architecture.md](../02-basic-design/architecture.md) | 初版（2026-11-16。実装前） |
+| 2 | [architecture.md](architecture.md) | [architecture.md](../02-basic-design/architecture.md) | 初版（2026-11-16）。2026-12-06 に UD-10 で再確認し、共通基盤を実装中（§13.1 の 1〜3。3 の未知の状態は 6 で） |
 | 3 | [recording.md](recording.md) | [recording.md](../02-basic-design/recording.md) | 初版（2026-11-16。実装前） |
 | 4 | [storage.md](storage.md) | [storage.md](../02-basic-design/storage.md) | 初版（2026-11-16。実装前）。SQLite のラッパーのコード片は分冊 [storage-sqlite.md](storage-sqlite.md)（2026-11-29） |
 | 5 | [transcription.md](transcription.md) | [transcription.md](../02-basic-design/transcription.md) | 初版（2026-11-16。実装前） |

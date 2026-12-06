@@ -2,8 +2,8 @@
 
 | 項目 | 内容 |
 | --- | --- |
-| 版 | 1.0（初版・実装前） |
-| 作成日 | 2026-11-16（技術情報の確認日 2026-11-16） |
+| 版 | 1.0（初版）。2026-12-06 に UD-10 で再確認し、共通基盤を実装中（§13.1 の 1〜3。3 の未知の状態は 6 で） |
+| 作成日 | 2026-11-16（技術情報の確認日 2026-11-16。Xcode・Swift の版は 2026-12-06 に再確認し、Xcode 27.2（27B52）・Swift 6.4.2 のままで §13.3 の確認と同じ SDK） |
 | 満たす要件 ID | FR-FIN-03、FR-REC-04・07、NFR-PWR-02、NFR-MNT-01〜05、SEC-NET-01・05・06、SEC-DAT-07、SEC-LOG-01〜05、SEC-PLT-04・05、SEC-INP-01・03、TST-GEN-01〜08、INV-01〜10 |
 | 関係する制約 | CON-01・04・07 |
 | 対応する基本設計 | [../02-basic-design/architecture.md](../02-basic-design/architecture.md)（設計決定 BD-ARC-01〜08 を引用する） |
@@ -11,7 +11,7 @@
 
 本書は、ほかの 5 文書が共通で使う土台（ターゲットの分割、共通の型、状態遷移、注入点、並行性、エラー、ログ、テストの規約）を定める。個別機能の型とアルゴリズムは関連文書にある。
 
-**本書のコード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（§13.3）。その後に変えた・足したコード片はビルドしていない（「断定しない事項」の表に挙げる）。実ファイルはまだないので、照合の印（`<!-- file: -->`）は付けていない。実装の作業で印を付ける（[README.md](README.md) §3）。
+**本書のコード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（§13.3）。その後に変えた・足したコード片はビルドしていない（「断定しない事項」の表に挙げる）。実ファイルを作ったコード片には照合の印（`<!-- file: -->`・`<!-- excerpt: -->`）を付けてある（§2.2 の `Package.swift`、§3.1 の `Identifiers.swift`、§3.2 の `Failures.swift`）。印のないコード片は、実ファイルがまだない。実装の作業で印を付ける（[README.md](README.md) §3）。
 
 ---
 
@@ -215,6 +215,8 @@ MinutesMobile/
 
 パスの部品になる値は、形式を検証した型でしか作れないようにする。利用者の入力（タイトル）を受け取る入口は持たない（BD-STO-06）。
 
+<!-- file: Packages/MinutesKit/Sources/MinutesDomain/Identifiers.swift -->
+
 ```swift
 import Foundation
 
@@ -295,6 +297,8 @@ public struct ChunkSequence: Hashable, Comparable, Sendable, Codable {
 
 ### 3.2 世代番号と永続データの検証の失敗
 
+世代番号は `Identifiers.swift`（§3.1 の型の後ろ）に置く。§13.1 の 8 で作る（作ったら §3.1 の照合の印を `excerpt:` に変え、このコード片にも `excerpt:` の印を付ける）。
+
 ```swift
 /// 非同期の応答を要求と対応付ける世代番号（TST-GEN-05）。進めるたびに古い応答は捨てられる
 public struct Generation: Hashable, Sendable {
@@ -309,13 +313,30 @@ public struct Generation: Hashable, Sendable {
         return self
     }
 }
+```
 
+永続データの検証の失敗は `Failures.swift`（§8.1 の型と同じファイル）の先頭に置く。§13.1 の 3 で作った（§8.1 の型を足したら、照合の印を `excerpt:` に変える）。
+
+<!-- file: Packages/MinutesKit/Sources/MinutesDomain/Failures.swift -->
+
+```swift
 /// 永続データの検証の失敗。値そのものは持たない（SEC-LOG-04、§8）
 public enum PersistedDataError: Error, Equatable, Sendable {
     case unsupportedFormatVersion(found: Int)
     case invalidValue(field: PersistedField)
     case missingField(PersistedField)
     case malformed
+}
+
+/// 検証に通らなかった項目（閉じた列挙型）。rawValue はログの値の表記（§9）。値そのもの（タイトルや日時）は持たない
+public enum PersistedField: String, Sendable, CaseIterable {
+    case meetingID = "meeting_id"
+    case sequenceNo = "sequence_no"
+    case status
+    case title
+    case sampleRange = "sample_range"
+    case gap
+    case route
 }
 ```
 
@@ -329,6 +350,10 @@ public enum PersistedDataError: Error, Equatable, Sendable {
 | 書き出し（[export.md](export.md) §3） | 書き出しを始めるたび（書き出し ID） | 中止した書き出しの完了 |
 
 `PersistedField` は、どの項目が不正だったかを示す閉じた列挙型で、ログにも書ける（§9）。値そのもの（タイトルや日時）は持たない。
+
+- 項目は、検証で使う 7 つに確定する（2026-12-06）。`meetingID`・`sequenceNo` は §3.1、`status` は §5.2 と [storage.md](storage.md) §3.1、`title`・`sampleRange`・`gap`・`route` は [storage.md](storage.md) §3.1 の `MeetingDocument.validated()` で使う。項目を足すときは、本書の列挙を同じ作業で直す。
+- rawValue は英小文字と `_` だけにする（ログの欄の値になるため。TST-SEC-07）。
+- `LogSymbolSource`（§9.1）への準拠は、ログの型を作る §13.1 の 11 で足す。それまでは宣言に含めない（`LogSymbolSource` がまだないため）。
 
 ---
 
@@ -920,6 +945,7 @@ public enum RecordingIssue: Equatable, Sendable {
 - OS のエラー（`NSError`・`errno`・SQLite の結果コード）は、境界のアダプタで上の型に写す。**`localizedDescription` と `userInfo` は捨てる**（ファイルのパスや発話が入りうる）。残すのはコードの数値だけにする。
 - `errno` から `StorageFailureKind` への写像は [storage.md](storage.md) §4 にある（`ENOSPC`・`EDQUOT` → `disk_full`、`EACCES`・`EPERM` → `permission_denied` など）。
 - Swift 6 の型付きの `throws`（`throws(StorageFailure)`）を使い、どの関数がどの分類を返すかを型で示す。`any Error` を上の層へ漏らさない。
+- **`StorageStage` の 16 種の名前は、まだ列挙していない**（2026-12-06 の再確認で判明。各文書で使っている名前は `createDirectory`・`createFile`・`migrate`・`readBack`・`register`・`rename`・`writeMeetingJSON`・`query`・`append` など一部だけ）。`StorageFailure` を実装する §13.1 の 12 の前に、本書と [storage.md](storage.md) で確定する。
 
 ### 8.2 問題の種類への写像
 
@@ -1262,7 +1288,7 @@ struct MeetingStateMachineTests {
 }
 ```
 
-### 11.2 検査の設定との食い違い（作業単位 2 で直す）
+### 11.2 検査の設定との食い違い（作業単位 2 で解消した）
 
 本書のコード片を、固定した版の SwiftFormat 0.64.7 と SwiftLint 0.65.1 に通して確かめたところ、**2 つの検査が互いに矛盾する箇所が 2 つ見つかった**（2026-11-16）。どちらも、現在のリポジトリに Swift のコードがほとんどないために表に出ていなかった。
 
@@ -1273,7 +1299,7 @@ struct MeetingStateMachineTests {
 
 - 直すときは、[dev-environment.md](dev-environment.md) §6・§7 の本文とコード片、`tools/lint-fixtures/` の試験を同じ作業で直し、`scripts/test-lint-rules.py` と `scripts/test-checks.py` を通す。検査を弱める変更ではなく、2 つの道具の向きを揃える変更である。
 - **2 つとも解消した（2026-12-02。作業単位 2）。** `.swiftlint.yml` に `trailing_comma` の `mandatory_comma: true`、`.swiftformat` に `--disable swiftTestingTestCaseNames` を足した。`tools/lint-fixtures/trailing_comma/` に違反例と正常例を置き、`scripts/test-lint-rules.py` の `CONFIGURED_RULES`（既定から設定を変えた組み込みの規則。テストコードでも外さない）で試験する。`mandatory_comma` を外すと規則の試験が失敗することを確かめた。
-- 直すまでの間、Swift のテストコードは追加しない（最初のテストを書く前に直す）。
+- 解消するまでは Swift のテストコードを追加しない決まりにしていた。解消した後に最初のテスト（`MeetingIDTests`）を書いた。
 - このほかに、SwiftLint の既定の規則で次が失敗することを確かめた。規則は変えず、コードの側で守る: 識別子は 3 文字以上（`ui`・`id`・`db` は不可）、タプルは 2 要素まで、1 行は 120 文字まで。
 
 ---
@@ -1324,7 +1350,7 @@ struct MeetingStateMachineTests {
 | --- | --- | --- | --- |
 | 1 | 会議 ID の検証 | UUID の形式でない文字列（`../`・大文字・35 文字・空）が拒否される | TST-SEC-06 |
 | 2 | 連番の検証 | −1・1,000,000 が拒否され、7 のファイル名が `000007` になる | TST-SEC-06 |
-| 3 | 範囲外の値のデコード | 範囲外の連番・不正な会議 ID・未知の状態を含む JSON が、クラッシュせず `PersistedDataError` になる | TST-RCV-04 |
+| 3 | 範囲外の値のデコード | 範囲外の連番・不正な会議 ID・未知の状態を含む JSON が、クラッシュせず `PersistedDataError` になる。未知の状態は、`MeetingStatus`（§5.2）を作る 6 で確かめる（3 の時点では状態の型がない） | TST-RCV-04 |
 | 4 | 時間軸の境界 | §4 の表の 4 つの値。空白が 2 つある場合。長さが不明な空白 | TST-AUD-06 |
 | 5 | 経過時間 | 累積サンプル数と閉じた空白の合計だけで決まる。時計を進めても変わらない | FR-REC-06 |
 | 6 | 会議の状態遷移の網羅 | 全状態 × 全事象。表の 9 行だけが許される | TST-FIN-03 |
@@ -1380,8 +1406,9 @@ struct MeetingStateMachineTests {
 | FR-INT-05、TST-INT-07 | 会議の状態遷移 / TST-INT-07 停止の遷移は停止理由の記録を指示する | MinutesDomainTests | 未実装 |
 | FR-REC-04、INV-08、TST-AUD-06 | 時間軸 / TST-AUD-06 空白の直前で終わる区間には… | MinutesDomainTests | 未実装 |
 | FR-REC-06 | 時間軸 / FR-REC-06 経過時間は累積サンプル数と… | MinutesDomainTests | 未実装 |
-| SEC-INP-01、TST-SEC-06 | ID と検証 / TST-SEC-06 UUID の形式でない文字列は拒否される（SEC-INP-01）、TST-SEC-06 小文字の UUID は受け付け、同じ表記に戻る（SEC-INP-01） | MinutesDomainTests（`MeetingIDTests`） | 通過（2026-12-02。Mac の `swift test` とシミュレータ。実装は `init?(validating:)` と `description` だけ。`init(_:)` は使うテストを書くとき、`Codable` は §13.1 の 3 で足す） |
-| SEC-INP-03、TST-RCV-04 | ID と検証 / TST-RCV-04 範囲外の連番を含む永続データは… | MinutesDomainTests | 未実装 |
+| SEC-INP-01、TST-SEC-06 | ID と検証 / TST-SEC-06 UUID の形式でない文字列は拒否される（SEC-INP-01）、TST-SEC-06 小文字の UUID は受け付け、同じ表記に戻る（SEC-INP-01）。ID と検証 ── 連番 / TST-SEC-06 範囲外の連番（−1・1,000,000）は拒否される（SEC-INP-01）、TST-SEC-06 境界の 0 と 999,999 は受け付ける（SEC-INP-01）、TST-SEC-06 ファイル名の部品は 6 桁のゼロ埋めになる（SEC-INP-01） | MinutesDomainTests（`MeetingIDTests`・`ChunkSequenceTests`） | 通過（会議 ID は 2026-12-02、連番は 2026-12-06。Mac の `swift test` とシミュレータ） |
+| FR-REC-03 | ID と検証 ── 連番 / FR-REC-03 連番は文字列の順ではなく数値の大小で並ぶ | MinutesDomainTests（`ChunkSequenceTests`） | 通過（2026-12-06。Mac の `swift test` とシミュレータ） |
+| SEC-INP-03、TST-RCV-04 | ID と検証 / TST-RCV-04 不正な会議 ID を含む永続データはクラッシュせず PersistedDataError になる（SEC-INP-03）、SEC-INP-03 会議 ID は小文字の文字列で符号化され、復号すると同じ値に戻る。ID と検証 ── 連番 / TST-RCV-04 範囲外の連番を含む永続データはクラッシュせず PersistedDataError になる（SEC-INP-03）、SEC-INP-03 連番は整数で符号化され、復号すると同じ値に戻る | MinutesDomainTests（`MeetingIDTests`・`ChunkSequenceTests`） | 一部通過（2026-12-06。Mac の `swift test` とシミュレータ。会議 ID・連番の部分。未知の状態は §13.1 の 6 で足す） |
 | SEC-LOG-02・03、TST-SEC-07 | ログ / TST-SEC-07 欄は閉じた列挙型と数値だけから… | MinutesDomainTests | 未実装 |
 | SEC-LOG-04 | エラー / SEC-LOG-04 エラーの値は文字列・パス・日時を持たない | MinutesDomainTests | 未実装 |
 | NFR-UX-04 | エラー / NFR-UX-04 すべての分類が問題の種類に写る | MinutesDomainTests | 未実装 |
@@ -1430,7 +1457,7 @@ struct MeetingStateMachineTests {
 | `MinutesDomain` が Foundation だけに依存していること | ビルドでは強制できない | レビュー（NS-A-03） |
 | アプリターゲット（既定の分離が MainActor）に置くアダプタの `nonisolated` の書き方 | アプリターゲットではビルドしていない（一時の Package で確かめたのは Package 側だけ） | 共通基盤の実装 |
 | 型付きの `throws` を protocol の要件に使った場合の、差し替えの書きやすさ | `FreeSpaceProviding` の 1 つでだけ確かめた | 共通基盤の実装。書きにくければ `Result` を返す形に改める |
-| Mac 上の `swift test` と、シミュレータ・実機で結果が一致する | Mac でだけ実行した | 作業単位 2（シミュレータでの実行）、各実機試験 |
+| Mac 上の `swift test` と、シミュレータ・実機で結果が一致する | Mac とシミュレータは確かめた（2026-12-02 から。`MinutesDomainTests` が Mac の `swift test` とシミュレータ（`scripts/check.sh` の手順 7）の両方で通る）。実機では実行していない | シミュレータ: 各単位の手順 7。実機: 各実機試験 |
 | 2026-11-27・28 に変えたコード片（§7.2 の `RecordingPipelineSkeleton` の `deinit`、§8.1 の `RecordingStartFailure`・`RecordingIssue`、§8.2 の写像）がビルドできる | ビルドしていない | 共通基盤の実装 |
 | §11.2 の直し方で、2 つの検査が両立する | 確かめた（2026-12-02）。直した設定で `MeetingIDTests` と Package.swift が整形・静的解析の両方を通る。SwiftFormat は関数呼び出しの複数行の引数にも末尾カンマを付ける（SwiftLint の `trailing_comma` はコレクションだけが対象で、矛盾しない） | — |
 
