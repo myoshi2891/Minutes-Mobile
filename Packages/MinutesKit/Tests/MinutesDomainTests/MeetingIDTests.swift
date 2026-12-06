@@ -1,3 +1,4 @@
+import Foundation
 import MinutesDomain
 import Testing
 
@@ -29,5 +30,28 @@ struct MeetingIDTests {
         let meetingID = try #require(MeetingID(validating: text))
         // Assert
         #expect(meetingID.description == text)
+    }
+
+    @Test("TST-RCV-04 不正な会議 ID を含む永続データはクラッシュせず PersistedDataError になる（SEC-INP-03）", arguments: invalid)
+    func rejectsInvalidPersistedText(text: String) throws {
+        // Arrange
+        let data = try JSONEncoder().encode([text])
+        // Act と Assert
+        #expect(throws: PersistedDataError.invalidValue(field: .meetingID)) {
+            try JSONDecoder().decode([MeetingID].self, from: data)
+        }
+    }
+
+    @Test("SEC-INP-03 会議 ID は小文字の文字列で符号化され、復号すると同じ値に戻る")
+    func roundTrip() throws {
+        // Arrange
+        let uuid = try #require(UUID(uuidString: "E621E1F8-C36C-495A-93FC-0C247A3E6E5F"))
+        let meetingID = MeetingID(uuid)
+        // Act
+        let data = try JSONEncoder().encode([meetingID])
+        let decoded = try JSONDecoder().decode([MeetingID].self, from: data)
+        // Assert
+        #expect(String(bytes: data, encoding: .utf8) == "[\"\(Self.lowercase)\"]")
+        #expect(decoded == [meetingID])
     }
 }
