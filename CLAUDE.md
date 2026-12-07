@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 iPhone 専用・端末内完結の議事録アプリ（録音 → 端末内文字起こし → Phase 2 で端末内 LLM 要約）。PC/Web 版 Minutes（別リポジトリ `Minutes` の `docs/design-local-phase*.md`、読み取り専用）の原則を iOS へ移植する。
 
-**アプリの実装はほぼ未着手**。`MinutesMobile/` は Xcode テンプレートの Hello World のまま。検査の仕組み（`scripts/`・静的解析の規則・フック）と、中核ロジックの Package `Packages/MinutesKit`・テストターゲットの置き場所を入れてあり、実装済みの型は `MeetingID`・`ChunkSequence` の検証と検証つきの `Codable`（`PersistedDataError`）だけ（2026-12-06。architecture.md §13.1 の 1〜3）。リポジトリの正は `docs/` の要件定義書であり、コードを書く前に必ず該当する要件 ID を確認する。
+**アプリの実装はほぼ未着手**。`MinutesMobile/` は Xcode テンプレートの Hello World のまま。検査の仕組み（`scripts/`・静的解析の規則・フック）と、中核ロジックの Package `Packages/MinutesKit`・テストターゲットの置き場所を入れてあり、実装済みの型は `MeetingID`・`ChunkSequence` の検証と検証つきの `Codable`（`PersistedDataError`）、2 つの時間軸の変換と経過時間（`AudioTimeline`）だけ（2026-12-07。architecture.md §13.1 の 1〜5）。リポジトリの正は `docs/` の要件定義書であり、コードを書く前に必ず該当する要件 ID を確認する。
 
 - **進捗・次のアクション: `PROGRESS.md`**（作業を始める前に §2 を読み、終えたら必ず書き換える）。仕様書の更新はスキル `update-specs`、Swift の実装はスキル `tdd-implement` の手順で行う
 - 文書索引・規約・オーナー決定事項（UD）: `docs/README.md`

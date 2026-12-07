@@ -11,7 +11,7 @@
 
 本書は、ほかの 5 文書が共通で使う土台（ターゲットの分割、共通の型、状態遷移、注入点、並行性、エラー、ログ、テストの規約）を定める。個別機能の型とアルゴリズムは関連文書にある。
 
-**本書のコード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（§13.3）。その後に変えた・足したコード片はビルドしていない（「断定しない事項」の表に挙げる）。実ファイルを作ったコード片には照合の印（`<!-- file: -->`・`<!-- excerpt: -->`）を付けてある（§2.2 の `Package.swift`、§3.1 の `Identifiers.swift`、§3.2 の `Failures.swift`）。印のないコード片は、実ファイルがまだない。実装の作業で印を付ける（[README.md](README.md) §3）。
+**本書のコード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（§13.3）。その後に変えた・足したコード片はビルドしていない（「断定しない事項」の表に挙げる）。実ファイルを作ったコード片には照合の印（`<!-- file: -->`・`<!-- excerpt: -->`）を付けてある（§2.2 の `Package.swift`、§3.1 の `Identifiers.swift`、§3.2 の `Failures.swift`、§4 の `AudioTimeline.swift`）。印のないコード片は、実ファイルがまだない。実装の作業で印を付ける（[README.md](README.md) §3）。
 
 ---
 
@@ -363,6 +363,7 @@ public enum PersistedField: String, Sendable, CaseIterable {
 
 基本設計 §6 の式をそのまま関数にする。入力はサンプル番号と空白区間だけで、時計を読まない。
 
+<!-- file: Packages/MinutesKit/Sources/MinutesDomain/AudioTimeline.swift -->
 ```swift
 /// 音声の固定値（FR-REC-01）
 public enum AudioConstants {
@@ -1352,7 +1353,7 @@ struct MeetingStateMachineTests {
 | 2 | 連番の検証 | −1・1,000,000 が拒否され、7 のファイル名が `000007` になる | TST-SEC-06 |
 | 3 | 範囲外の値のデコード | 範囲外の連番・不正な会議 ID・未知の状態を含む JSON が、クラッシュせず `PersistedDataError` になる。未知の状態は、`MeetingStatus`（§5.2）を作る 6 で確かめる（3 の時点では状態の型がない） | TST-RCV-04 |
 | 4 | 時間軸の境界 | §4 の表の 4 つの値。空白が 2 つある場合。長さが不明な空白 | TST-AUD-06 |
-| 5 | 経過時間 | 累積サンプル数と閉じた空白の合計だけで決まる。時計を進めても変わらない | FR-REC-06 |
+| 5 | 経過時間 | 累積サンプル数と閉じた空白の合計だけで決まる。時計を進めても変わらない（時計の部分は、手動の時計を作る 9 で確かめる。5 の時点では手動の時計がない） | FR-REC-06 |
 | 6 | 会議の状態遷移の網羅 | 全状態 × 全事象。表の 9 行だけが許される | TST-FIN-03 |
 | 7 | 停止の副作用 | 6 つの停止理由（`manual`・`interruption_unresumed`・`no_input`・`disk_full`・`write_failed`・`terminated`）のそれぞれで、理由の記録・中断通知の取り消し・セッションの無効化が指示される | TST-INT-07 |
 | 8 | 世代番号 | 進めた後は、前の世代と一致しない | TST-GEN-05 |
@@ -1404,8 +1405,8 @@ struct MeetingStateMachineTests {
 | --- | --- | --- | --- |
 | FR-FIN-03、TST-FIN-03 | 会議の状態遷移 / TST-FIN-03 表にある遷移は許され… | MinutesDomainTests | 未実装 |
 | FR-INT-05、TST-INT-07 | 会議の状態遷移 / TST-INT-07 停止の遷移は停止理由の記録を指示する | MinutesDomainTests | 未実装 |
-| FR-REC-04、INV-08、TST-AUD-06 | 時間軸 / TST-AUD-06 空白の直前で終わる区間には… | MinutesDomainTests | 未実装 |
-| FR-REC-06 | 時間軸 / FR-REC-06 経過時間は累積サンプル数と… | MinutesDomainTests | 未実装 |
+| FR-REC-04、INV-08、TST-AUD-06 | 時間軸（INV-08） / TST-AUD-06 空白の直前で終わる区間には空白を足さず、再開後のサンプルを含む区間には足す（FR-REC-04・INV-08）、TST-AUD-06 空白が 2 つあれば、位置の前後で足す空白が変わる（FR-REC-04・INV-08）、TST-AUD-06 空白は位置の昇順に並べて持つ（FR-REC-04）、TST-AUD-06 長さが不明な空白は 0 ms として数え、前の時刻を変えない（FR-REC-04・INV-08） | MinutesDomainTests（`AudioTimelineTests`） | 通過（2026-12-07。Mac の `swift test` とシミュレータ。壁時計を動かしても Chunk の位置が変わらないことは、録音の結合テスト（[recording.md](recording.md) §11.1 の 16）で確かめる） |
+| FR-REC-06 | 時間軸（INV-08） / FR-REC-06 経過時間は累積サンプル数と閉じた空白の合計だけで決まる（INV-08） | MinutesDomainTests（`AudioTimelineTests`） | 一部通過（2026-12-07。Mac の `swift test` とシミュレータ。時計を進めても変わらないことは §13.1 の 9 で足す） |
 | SEC-INP-01、TST-SEC-06 | ID と検証 / TST-SEC-06 UUID の形式でない文字列は拒否される（SEC-INP-01）、TST-SEC-06 小文字の UUID は受け付け、同じ表記に戻る（SEC-INP-01）。ID と検証 ── 連番 / TST-SEC-06 範囲外の連番（−1・1,000,000）は拒否される（SEC-INP-01）、TST-SEC-06 境界の 0 と 999,999 は受け付ける（SEC-INP-01）、TST-SEC-06 ファイル名の部品は 6 桁のゼロ埋めになる（SEC-INP-01） | MinutesDomainTests（`MeetingIDTests`・`ChunkSequenceTests`） | 通過（会議 ID は 2026-12-02、連番は 2026-12-06。Mac の `swift test` とシミュレータ） |
 | FR-REC-03 | ID と検証 ── 連番 / FR-REC-03 連番は文字列の順ではなく数値の大小で並ぶ | MinutesDomainTests（`ChunkSequenceTests`） | 通過（2026-12-06。Mac の `swift test` とシミュレータ） |
 | SEC-INP-03、TST-RCV-04 | ID と検証 / TST-RCV-04 不正な会議 ID を含む永続データはクラッシュせず PersistedDataError になる（SEC-INP-03）、SEC-INP-03 会議 ID は小文字の文字列で符号化され、復号すると同じ値に戻る。ID と検証 ── 連番 / TST-RCV-04 範囲外の連番を含む永続データはクラッシュせず PersistedDataError になる（SEC-INP-03）、SEC-INP-03 連番は整数で符号化され、復号すると同じ値に戻る | MinutesDomainTests（`MeetingIDTests`・`ChunkSequenceTests`） | 一部通過（2026-12-06。Mac の `swift test` とシミュレータ。会議 ID・連番の部分。未知の状態は §13.1 の 6 で足す） |
