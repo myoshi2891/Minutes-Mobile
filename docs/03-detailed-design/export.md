@@ -529,7 +529,7 @@ public enum ZIPFormat {
 ### 4.2 目録（`manifest.json`。形式の版 1）
 
 ```swift
-/// 目録（manifest.json。形式の版 1）。受け取った側が、欠落と改変の有無を確かめられるようにする
+/// 目録（manifest.json。形式の版 1）。受け取った側が、欠落と意図しない破損の有無を確かめられるようにする（改変の検出は保証しない。§4.2）
 public struct ExportManifest: Equatable, Sendable, Codable {
     public static let currentFormatVersion = 1
 
@@ -552,7 +552,8 @@ public struct ExportManifest: Equatable, Sendable, Codable {
         /// 保存時の値（ハッシュの記録）。記録がない・読めない（含めると選んだ検証できない Chunk〈開始位置の有無によらない。§2〉、
         /// または緊急書き出しの未保存の Chunk。§7）なら null
         public var sha256: SHA256Digest?
-        /// 書き出した WAV のバイト列の値。受け取った側は、展開した WAV をこの値で確かめる（転送の後の改変を見つける）。
+        /// 書き出した WAV のバイト列の値。受け取った側は、展開した WAV をこの値で確かめる（転送・保管の途中の意図しない破損を
+        /// 見つける。改変の検出は保証しない。§4.2）。
         /// 手順 8 の 2 回目の読み（ZIP に書いたのと同じ読み取り）で計算する。1 回目の値と違えば changedDuringExport を
         /// true にする（§3.1）。changedDuringExport が false なら、verified では sha256 と同じ値、hashMismatch では異なる。
         /// unverified なら sha256 は null。changedDuringExport が true なら、verified では sha256 と異なる。hashMismatch では
@@ -744,7 +745,7 @@ public struct ExportManifest: Equatable, Sendable, Codable {
 - 欄の順序を固定して符号化する（`PersistedJSON.encode`）。同じ内容から、同じバイト列になる。
 - `chunks` の `startSample`・`sha256`、`omissions` の `startSample`・`sampleCount`、目録の `finalizationMode`・`stop` は、値がなくても欄を省かず、`null` を書く。合成された `Codable` は `nil` の欄を省くので、`ExportManifest`・`ExportManifest.Chunk`・`ExportManifest.Omission` は `encode(to:)` を自分で書き、これらの欄を `encodeNil(forKey:)` で書く（`PersistedJSON.encode` の実装によらない。§10.1 の 13・22 で、目録の JSON にこれらの欄が `null` として現れることを確かめる）。
 - 緊急書き出し（§7）の目録では、未保存の Chunk は保存時のハッシュの記録を持たないので、`sha256` は `null`、`exportedSHA256` は書き出した WAV のバイト列の値、`verification` は `unverified` にする。
-- 受け取った側は、`chunks` の `exportedSHA256`（書き出した WAV の値）と、展開した WAV のハッシュを比べて、転送の後の改変の有無を確かめられる。`sha256` は保存時の録音のハッシュ（ハッシュの記録）で、書き出した WAV と比べる値ではない。`verification` が `hash_mismatch` の Chunk では、`sha256` と書き出した WAV の値はふつう異なる（保存時と内容が違うことを示す。ただし `changedDuringExport` が `true` で、検証の後に保存時のバイト列へ戻った場合は、同じ値になりうる。そのときも `verification` は手順 5 の `hash_mismatch` のまま）。`unverified` の Chunk では `sha256` が `null` である。
+- 受け取った側は、`chunks` の `exportedSHA256`（書き出した WAV の値）と、展開した WAV のハッシュを比べて、転送・保管の途中の意図しない破損（ビット化け・途中で切れたファイルなど）の有無を確かめられる。**改変の検出は保証しない:** 目録は同じ ZIP の中にあり、ZIP を書き換えられる者は WAV と目録の `exportedSHA256`（と `sha256`）を一緒に書き換えられるので、一致しても改変されていないことの証明にはならない。改変の検出に使えるのは、照合に使うハッシュを ZIP とは別の信頼できる経路で受け取った場合に限り、MVP はその経路を提供しない（基本設計 §4.1。想定する脅威の範囲は SEC-INT-01 と同じ）。`sha256` は保存時の録音のハッシュ（ハッシュの記録）で、書き出した WAV と比べる値ではない。`verification` が `hash_mismatch` の Chunk では、`sha256` と書き出した WAV の値はふつう異なる（保存時と内容が違うことを示す。ただし `changedDuringExport` が `true` で、検証の後に保存時のバイト列へ戻った場合は、同じ値になりうる。そのときも `verification` は手順 5 の `hash_mismatch` のまま）。`unverified` の Chunk では `sha256` が `null` である。
 - 目録には会議のメタデータ（D3）が入る。書き出しは利用者の意思なので含める（基本設計 §10）。文字起こしの本文（D2）は入れない。
 
 ### 4.3 書き込み
