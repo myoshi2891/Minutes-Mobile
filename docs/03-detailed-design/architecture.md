@@ -449,7 +449,7 @@ public struct AudioTimeline: Equatable, Sendable {
 
 | 現在の状態 | 事象 | 次の状態 | 副作用の指示（順に実行する） |
 | --- | --- | --- | --- |
-| `recording` | `stopRequested(理由)` | `stop_requested` | 停止理由と検出時刻を記録 → 状態を保存 → 中断通知を取り消す（通知のキューに並べ、戻っていない予約の呼び出しの後に実行させる。完了は上限まで待ち、上限を過ぎたら取り消しをキューに残して進む。[recording.md](recording.md) §7 の「停止の経路の取り消し」） → オーディオセッションを無効化 |
+| `recording` | `stopRequested(理由)` | `stop_requested` | 停止理由と検出時刻を記録 → 状態を保存 → 中断通知を取り消す（通知のキューに並べ、戻っていない予約の呼び出しの後に実行させる。完了は上限まで待ち、上限を過ぎたら取り消しをキューに残して進む。取り消しを確かめられなければ、予約し直さず、同じ枠の中で呼び直す。[recording.md](recording.md) §7 の「停止の経路の取り消し」） → オーディオセッションを無効化 |
 | `stop_requested` | `finalizationStarted` | `finalizing` | 状態を保存 → Barrier を評価 |
 | `finalizing` | `barrierPassed`（現在の確定の試行の結果だけ。下の「Barrier の結果の対応付け」） | `finalized` | 確定方式 `barrier` を記録 → 状態を保存 → 文字起こしの開始条件を評価 → 保護クラスを見直す |
 | `finalizing` | `barrierFailed`（同上。起動時の復旧が出すものを除く） | `stop_requested` | 状態を保存（理由は Barrier の結果として別に保存する） |
