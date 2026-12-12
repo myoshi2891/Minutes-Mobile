@@ -878,12 +878,11 @@ BLOCK_START = re.compile(r"^ {0,3}(?:>|#{1,6}(?:\s|$)|[-+*]\s|\d{1,9}[.)]\s)")
 QUOTE_MARKER = re.compile(r" {0,3}>")
 
 
-def quote_prefix(line: str, limit: Optional[int] = None) -> Tuple[int, str]:
-    """行頭の引用の印（入れ子を含む。limit があればその数まで）の数と、印を除いた本文を返す。段落の続きは、印を除いた本文で判定する。
+def quote_steps(line: str, limit: Optional[int] = None) -> Iterator[Tuple[int, str]]:
+    """行頭の引用の印を 1 つずつ読み（limit があればその数まで）、印ごとに、読んだ後の桁と残りの文字列を返す。
 
     印の後の任意の空白は 1 桁だけを消費する（CommonMark）。印の後がタブなら、タブの幅（4 桁ごとの位置まで）のうち 1 桁だけを
-    印の一部とし、残りの桁を同じ数の空白として本文の頭に残す（「>\t  コード」の本文は字下げ 4 桁で、字下げしたコードになる）。
-    本文の頭の字下げのタブも、行の中の実際の桁で空白に展開する（本文だけを展開すると、タブの幅が変わるため）。
+    印の一部とし、残りの桁を同じ数の空白として残りの頭に置く（「>\t  コード」の本文は字下げ 4 桁で、字下げしたコードになる）。
     """
     depth = 0
     column = 0
@@ -891,7 +890,7 @@ def quote_prefix(line: str, limit: Optional[int] = None) -> Tuple[int, str]:
     while limit is None or depth < limit:
         found = QUOTE_MARKER.match(rest)
         if not found:
-            break
+            return
         depth += 1
         column += found.end()
         rest = rest[found.end():]
@@ -902,11 +901,33 @@ def quote_prefix(line: str, limit: Optional[int] = None) -> Tuple[int, str]:
             width = 4 - column % 4
             rest = " " * (width - 1) + rest[1:]
             column += 1
-    if not depth:
-        return 0, line
+        yield column, rest
+
+
+def quote_body(column: int, rest: str) -> str:
+    """印を読んだ後の桁と残りから本文を作る。本文の頭の字下げのタブは、行の中の実際の桁で空白に展開する
+    （本文だけを展開すると、タブの幅が変わるため）。"""
     indent = len(rest) - len(rest.lstrip(" \t"))
     expanded = (" " * column + rest[:indent]).expandtabs(4)[column:]
-    return depth, expanded + rest[indent:]
+    return expanded + rest[indent:]
+
+
+def quote_prefix(line: str, limit: Optional[int] = None) -> Tuple[int, str]:
+    """行頭の引用の印（入れ子を含む。limit があればその数まで）の数と、印を除いた本文を返す。段落の続きは、印を除いた本文で判定する。
+    印と字下げのタブの扱いは quote_steps・quote_body のとおり。"""
+    depth = 0
+    last: Optional[Tuple[int, str]] = None
+    for depth, last in enumerate(quote_steps(line, limit), 1):
+        pass
+    if last is None:
+        return 0, line
+    return depth, quote_body(*last)
+
+
+def quote_levels(line: str) -> List[str]:
+    """深さ 0〜（行頭の引用の印の数）のそれぞれについて、その深さまでの印を除いた本文を返す（要素 k が quote_prefix(line, k)[1]）。
+    印は 1 回の走査で読む（深さごとに quote_prefix を呼び直すと、深い引用の行で同じ印を何度も読み直すため）。"""
+    return [line] + [quote_body(column, rest) for column, rest in quote_steps(line)]
 
 
 # 表を終わらせる行（空行・新しいブロックの始まり・HTML のコメントの始まり・区切りの線）。GFM と同じく、表は
@@ -1404,7 +1425,9 @@ class Checker:
                 # 引用の行は、印を除いた本文で段落の続きを判定する（「> [例」「> 続き](x.md)」を 1 つの段落として読む）。
                 # 印だけの行（空の引用の行）は段落を切り、引用が深くなる（入れ子に入る）と段落を切る。浅くなる行（「>」が減る・
                 # なくなる）は、段落の途中なら怠惰な続きの行で、同じ段落の続きとして読む（CommonMark。「> [例」「続き](x.md)」）
-                depth, body = quote_prefix(line)
+                # 深さごとの本文（要素 k は k 個の印を除いた本文）。下の途中の深さの判定でも使い回す
+                levels = quote_levels(line)
+                depth, body = len(levels) - 1, levels[-1]
                 # 段落の切れ目（空行・フェンスなどで番号が続かない・新しいブロックの始まり）をまたいでリンクの文は続かない
                 starts = (number != previous + 1 or not body.strip() or BLOCK_START.match(body) is not None or not continued
                           or depth > previous_depth)
@@ -1434,7 +1457,7 @@ class Checker:
                 # 「> - 項目」「>   <!-- 注」「> > [例](x.md)」の 3 行目は項目の外の引用）。空の引用の行は項目を出ない（項目の中の空行）。
                 # 浅い引用の行は、下の判定がコメントを終える
                 if quoted_comment is not None and quoted_comment_inner_item and depth >= quoted_comment:
-                    _, content = quote_prefix(line, quoted_comment)
+                    content = levels[quoted_comment]
                     inner = content.expandtabs(4)
                     if inner.strip() and len(inner) - len(inner.lstrip(" ")) < quoted_comment_inner_item:
                         quoted_comment = None
@@ -1442,7 +1465,7 @@ class Checker:
                 # （「> - 項目」「>   > <!-- 注」「> > [例](x.md)」の 3 行目は、深さ 2 のままでも深さ 1 の項目の外）
                 if quoted_comment is not None and depth >= quoted_comment:
                     for level, at in quoted_comment_outer_items:
-                        outer = quote_prefix(line, level)[1].expandtabs(4)
+                        outer = levels[level].expandtabs(4)
                         if outer.strip() and len(outer) - len(outer.lstrip(" ")) < at:
                             quoted_comment = None
                             break
@@ -1466,7 +1489,7 @@ class Checker:
                 for level in range(1, depth + 1):
                     tracker = level_codes.setdefault(level, IndentedCode())
                     if number not in quoted_contents:
-                        tracker.is_code(quote_prefix(line, level)[1])
+                        tracker.is_code(levels[level])
                 # 引用の中のコードフェンスの行はリンクとして確かめない（言語の指定は上で確かめた）
                 if number in quoted:
                     code.interrupt()
@@ -1492,7 +1515,7 @@ class Checker:
                         quoted_comment_inner_item = level_codes[depth].base(len(inner) - len(inner.lstrip(" ")))
                         quoted_comment_outer_items = []
                         for level in range(1, depth):
-                            outer = quote_prefix(line, level)[1].expandtabs(4)
+                            outer = levels[level].expandtabs(4)
                             at = level_codes[level].base(len(outer) - len(outer.lstrip(" ")))
                             if at:
                                 quoted_comment_outer_items.append((level, at))
