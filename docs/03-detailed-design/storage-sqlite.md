@@ -4,10 +4,10 @@
 | --- | --- |
 | 版 | 1.0（初版・実装前） |
 | 作成日 | 2026-11-29（[storage.md](storage.md) §4.2 から移した） |
-| 満たす要件 ID | SEC-INP-03、SEC-LOG-04、NFR-MNT-05、INV-10 |
-| 位置づけ | [storage.md](storage.md) の分冊。本文が 2,000 行の上限（[../README.md](../README.md) §2）を超えないよう、SQLite のラッパー（§1）と移行 1 の表（§2。2026-11-29 に storage.md §3.3 から移した）のコード片だけを置く。設計の説明（決めたこと・結果コードの写像）・セキュリティ・テスト観点・申し送りの解決は本冊にある |
+| 満たす要件 ID | SEC-INP-03、SEC-LOG-04、NFR-MNT-05、INV-10、FR-SAV-03、INV-05 |
+| 位置づけ | [storage.md](storage.md) の分冊。本文が 2,000 行の上限（[../README.md](../README.md) §2）を超えないよう、SQLite のラッパー（§1）と移行 1 の表（§2。2026-11-29 に storage.md §3.3 から移した）と Chunk の登録の取引（§3。2026-12-12 に storage.md §4.4 から移した）のコード片だけを置く。設計の説明（決めたこと・結果コードの写像）・セキュリティ・テスト観点・申し送りの解決は本冊にある |
 
-**コード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（[storage.md](storage.md) §12.3）。本書へ移したときに中身は変えていない。2026-11-29 に、開くときの PRAGMA を `synchronous = FULL`・`fullfsync = ON` に変えた（storage.md §3.4。この変更はビルドしていない）。実ファイルはまだないので、照合の印（`<!-- file: -->`）は付けていない。実装の作業で印を付ける（[README.md](README.md) §3）。
+**コード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（[storage.md](storage.md) §12.3）。本書へ移したときに中身は変えていない（§3 も同じ。§3 のうちビルドしていない部分は storage.md §15 の表にある）。2026-11-29 に、開くときの PRAGMA を `synchronous = FULL`・`fullfsync = ON` に変えた（storage.md §3.4。この変更はビルドしていない）。実ファイルはまだないので、照合の印（`<!-- file: -->`）は付けていない。実装の作業で印を付ける（[README.md](README.md) §3）。
 
 ---
 
@@ -286,4 +286,80 @@ public final class SQLiteConnection {
         """,
         "CREATE INDEX usage_metrics_by_meeting ON usage_metrics (meeting_id, name)",
     ]
+```
+
+---
+
+## 3. Chunk の登録の取引（`ChunkTable.register`）
+
+満たす要件: FR-SAV-03、INV-05 ／ 決定: BD-STO-01
+
+説明（確定の手順の手順 7・登録の保留・例外確定で破棄した連番の拒否・起動時の救済の `retainingUnsavedRecord`）は [storage.md](storage.md) §4.4・§6.3・§9。2026-12-12 に本冊の §4.4 から移した（中身は変えていない）。
+
+```swift
+    /// Chunk の登録・総サンプル数の更新・未保存の記録の削除を 1 取引で行う。何度呼んでも結果は同じ。
+    /// 結果は inserted・duplicate・conflict・discarded（例外確定で破棄した連番。登録しない）
+    /// 起動時の書きかけの救済（§9）は retainingUnsavedRecord に true を渡し、未保存の記録を消さない
+    /// （救済したサンプル数を記録の元の範囲と比べる前に消すと、失われた末尾を求められなくなる）
+    static func register(
+        _ row: ChunkRow, at now: Timestamp, retainingUnsavedRecord: Bool = false, in connection: SQLiteConnection,
+    ) throws(StorageFailure) -> ChunkRegistration {
+        let key: [SQLValue] = [.text(row.meeting.description), .integer(Int64(row.sequence.value))]
+        let incoming: SQLValue = row.digest.map { .text($0.description) } ?? .null
+        return try connection.transaction { () throws(StorageFailure) in
+            // 例外確定で破棄した連番は登録しない（§6.3 の ③。表に行があるのは例外確定の取引が成立した会議だけ）。
+            // 行の有無と同じ取引で確かめ、挿入より前に拒否する。結果 discarded の呼び出し側は lossRecord を変えず、
+            // 残ったファイルを §6.3 の ③ のとおり隔離する
+            let discarded = try connection.query(
+                "SELECT 1 FROM discarded_unsaved_chunks WHERE meeting_id = ?1 AND sequence_no = ?2", key, stage: .register,
+            )
+            if !discarded.isEmpty {
+                return .discarded
+            }
+            let existing = try connection.query(
+                "SELECT sha256 FROM audio_chunks WHERE meeting_id = ?1 AND sequence_no = ?2", key, stage: .register,
+            )
+            if let found = existing.first?.first {
+                guard found != incoming, case .text = incoming else { return .duplicate }
+                let stored = found.textValue.flatMap(SHA256Digest.init(hex:))
+                try recordConflict(row, kind: .differentContent, existing: stored, at: now, in: connection)
+                return .conflict
+            }
+            let voice: [SQLValue] = row.voice.map {
+                [.integer(Int64(($0.score * 1000).rounded())), .integer($0.hasVoice ? 1 : 0)]
+            } ?? [.null, .null]
+            let sampleCount = Int64(row.sampleCount)
+            let sizes: [SQLValue] = [.integer(row.startSample), .integer(sampleCount), .integer(row.byteCount)]
+            try connection.execute(
+                """
+                INSERT INTO audio_chunks
+                    (meeting_id, sequence_no, start_sample, sample_count, byte_count, sha256,
+                     vad_permille, has_voice, file_state, created_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                """,
+                key + sizes + [incoming] + voice + [.text(row.fileState.rawValue), .integer(now.milliseconds)],
+                stage: .register,
+            )
+            try connection.execute(
+                "UPDATE meetings SET total_samples = MAX(total_samples, ?2), updated_at = ?3 WHERE meeting_id = ?1",
+                [key[0], .integer(row.startSample + sampleCount), .integer(now.milliseconds)], stage: .register,
+            )
+            // 保存できたので、同じ連番の未保存の記録を消す（基本設計 §5.1）。
+            // 救済の経路では消さない（§9 の照合 f が、元の範囲と比べてから消す）
+            if !retainingUnsavedRecord {
+                try connection.execute(
+                    "DELETE FROM unsaved_chunks WHERE meeting_id = ?1 AND sequence_no = ?2", key, stage: .register,
+                )
+            }
+            return .inserted
+        }
+    }
+
+    /// 同じ連番の未保存の記録を消す（register の削除と同じ文。行があって登録を省いた重複の確定で使う）
+    static func removeUnsavedRecord(_ row: ChunkRow, in connection: SQLiteConnection) throws(StorageFailure) {
+        let key: [SQLValue] = [.text(row.meeting.description), .integer(Int64(row.sequence.value))]
+        try connection.execute(
+            "DELETE FROM unsaved_chunks WHERE meeting_id = ?1 AND sequence_no = ?2", key, stage: .register,
+        )
+    }
 ```

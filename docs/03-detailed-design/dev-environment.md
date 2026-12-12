@@ -192,8 +192,8 @@ gitleaks    8.30.1 x86_64 gitleaks/gitleaks        v8.30.1 gitleaks_8.30.1_darwi
 | 4 | プロジェクト設定とプライバシーマニフェスト | `check-project-settings.py` | `test-checks.py settings` | 通過（2026-12-01。違反 8 件を §12.1 の変更と §14.1 のマニフェストの作成で解消した。Bundle Identifier の警告は残る） |
 | 5 | 依存 | `check-dependencies.py` | `test-checks.py dependencies` | 通過（1 秒） |
 | 6 | ビルド | `xcodebuild build`（機種を特定しないシミュレータ向け） | — | 通過（15 秒） |
-| 7 | 単体・結合テスト | `swift test`（Package）、`xcodebuild test`（アプリのスキーム。UI テストを除く）、Package の中の `xcodebuild test`（スキーム `MinutesKit-Package`。シミュレータ。§11.2） | — | 通過（2026-12-07。173 秒。Package のテスト 15 件（`MinutesDomainTests`。Mac とシミュレータ）。アプリ側のテストは 0 件） |
-| 8 | カバレッジ | `coverage-report.py`（初期は警告だけ） | `test-checks.py coverage` | 通過（2026-12-07。5 秒。行 100.0%（`Identifiers.swift` 45 行・`AudioTimeline.swift` 35 行の 2 ファイル。`Failures.swift` は実行する行がなく数えられない）。アプリ側は未実装の警告。§4.4） |
+| 7 | 単体・結合テスト | `swift test`（Package）、`xcodebuild test`（アプリのスキーム。UI テストを除く）、Package の中の `xcodebuild test`（スキーム `MinutesKit-Package`。シミュレータ。§11.2） | — | 通過（2026-12-12。155 秒。Package のテスト 17 件（`MinutesDomainTests`。Mac とシミュレータ）。アプリ側のテストは 0 件） |
+| 8 | カバレッジ | `coverage-report.py`（初期は警告だけ） | `test-checks.py coverage` | 通過（2026-12-12。5 秒。行 100.0%（`Identifiers.swift` 55 行・`AudioTimeline.swift` 35 行の 2 ファイル。`Failures.swift` は実行する行がなく数えられない）。アプリ側は未実装の警告。§4.4） |
 | 9 | UI テスト | `xcodebuild test`（UI テストだけ） | — | 通過（2026-12-02。73 秒。テストは 0 件。最初の UI テストは ui の実装で書く） |
 | 10 | 文書の整合 | `verify-docs.py` | `test-checks.py docs` | 通過（48 秒。2026-11-27）。ブランチ `docs/detailed-design` の取り込みで生じた、詳細設計 6 文書の申し送りの解決の表の食い違い 32 件は、レビュー対応（45 回目）で詳細設計を基本設計に合わせて解消した（検査は弱めていない） |
 
@@ -1695,7 +1695,7 @@ UI テストは、録音・音声認識・空き容量・保存ルートを差�
 | SEC-LOG-01 | 規則 `no_print_logging`・`no_direct_logger` | コミット前・プッシュ前 | 通過 |
 | SEC-PRV-03 | `check-project-settings.py` のマニフェストの規則（§8.2）、`PrivacyInfo.xcprivacy`（§14.1） | プッシュ前 | 自己試験は通過。実物は作業単位 2 で作成 |
 | NFR-MNT-04 | `check.sh` 手順 10、`test-checks.py docs` | コミット前・プッシュ前 | 通過 |
-| NFR-MNT-01 | `check.sh` 手順 4・6、`Package.swift` の言語モード | プッシュ前 | 作業単位 2 の後 |
+| NFR-MNT-01 | `check.sh` 手順 4・6・7、`Package.swift` の言語モード | プッシュ前 | 通過（2026-12-12。手順 4 はアプリの言語モードと警告の設定、手順 6・7 は `Package.swift` の言語モード（`swiftLanguageModes: [.v6]`）と警告の設定（`.treatAllWarnings(as: .error)`）でのビルドと Package のテスト 17 件） |
 | NFR-MNT-03 | `check.sh` 手順 5（依存 0 件） | プッシュ前 | 通過 |
 
 ---
