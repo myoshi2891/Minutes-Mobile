@@ -122,7 +122,7 @@ public final class SQLiteConnection {
 
 満たす要件: NFR-MNT-05、SEC-INP-03、INV-10 ／ 決定: BD-STO-01・02
 
-説明（決めたこと・表ごとの補足）は [storage.md](storage.md) §3.3。2026-11-29 に本冊から移した。移したときに、例外確定の意図の列（`meetings.finalization_attempt_id`・`finalization_document_pending`）と表 `discarded_unsaved_chunks` を足し、`meetings.discarded_unsaved_count` を除いた（storage.md §6.3。この変更はビルドしていない）。2026-11-30 に `recording_gaps.end_is_arrival_bound` を足した（[recording.md](recording.md) §4.1 の「取り込みの時刻」の④。この変更もビルドしていない）。2026-12-05 に `recording_gaps.rebuild_generation` を足した（[recording.md](recording.md) §5.4 の「再構築の途中の割り込み」。起動時の復旧が関連付けを待つ空白区間を探す。この変更もビルドしていない）。
+説明（決めたこと・表ごとの補足）は [storage.md](storage.md) §3.3。2026-11-29 に本冊から移した。移したときに、例外確定の意図の列（`meetings.finalization_attempt_id`・`finalization_document_pending`）と表 `discarded_unsaved_chunks` を足し、`meetings.discarded_unsaved_count` を除いた（storage.md §6.3。この変更はビルドしていない）。2026-11-30 に `recording_gaps.end_is_arrival_bound` を足した（[recording.md](recording.md) §4.1 の「取り込みの時刻」の④。この変更もビルドしていない）。2026-12-05 に `recording_gaps.rebuild_generation` を足した（[recording.md](recording.md) §5.4 の「再構築の途中の割り込み」。起動時の復旧が関連付けを待つ空白区間を探す。この変更もビルドしていない）。2026-12-12 に `recording_gaps.interruption_reason`・`interruption_event_at` を足した（再構築の空白区間に関連付けた割り込みの理由と事象時刻。記録を除いた後も残す。DB を作り直すときは `meeting.json` の `gaps` から戻す。この変更もビルドしていない）。
 
 ```swift
     /// 移行 1（MVP の表）。日時は UTC の経過ミリ秒。列挙型の値は Swift の側で検証する
@@ -204,6 +204,8 @@ public final class SQLiteConnection {
             ended_at INTEGER,
             resumed INTEGER CHECK (resumed IN (0, 1)),
             interruption_id TEXT CHECK (interruption_id IS NULL OR length(interruption_id) = 36),
+            interruption_reason TEXT,
+            interruption_event_at INTEGER,
             end_is_arrival_bound INTEGER CHECK (end_is_arrival_bound IN (0, 1)),
             rebuild_generation INTEGER CHECK (rebuild_generation IS NULL OR rebuild_generation >= 0),
             PRIMARY KEY (meeting_id, gap_no)
