@@ -241,8 +241,14 @@ public struct MeetingID: Hashable, Sendable, Codable, CustomStringConvertible {
         uuid.uuidString.lowercased()
     }
 
+    /// 文字列でない値（数値・null など）で単一の値の復号が失敗した場合も、形式の検証に通らない値と同じ失敗にする（SEC-INP-03）
     public init(from decoder: any Decoder) throws {
-        let text = try decoder.singleValueContainer().decode(String.self)
+        let text: String
+        do {
+            text = try decoder.singleValueContainer().decode(String.self)
+        } catch {
+            throw PersistedDataError.invalidValue(field: .meetingID)
+        }
         guard let value = MeetingID(validating: text) else {
             throw PersistedDataError.invalidValue(field: .meetingID)
         }
@@ -265,9 +271,17 @@ public struct ChunkSequence: Hashable, Comparable, Sendable, Codable {
         self.value = value
     }
 
-    /// 永続データは整数 1 つで表す。init(_:) と同じ範囲で検証し、範囲外の値から作らない（fileStem に届かせない）
+    /// 永続データは整数 1 つで表す。init(_:) と同じ範囲で検証し、範囲外の値から作らない（fileStem に届かせない）。
+    /// 整数でない値（文字列・null・小数・Int に収まらない数）で単一の値の復号が失敗した場合も、範囲外の値と同じ失敗にする
+    /// （SEC-INP-03）。DecodingError だけを写さない: JSONDecoder は、Int に収まらない数（7.5・1e100）では DecodingError でない
+    /// エラーを投げる（2026-12-12 に Mac で確かめた）。do の中は単一の値の復号だけなので、どの失敗もこの項目の値が読めないことを示す
     public init(from decoder: any Decoder) throws {
-        let number = try decoder.singleValueContainer().decode(Int.self)
+        let number: Int
+        do {
+            number = try decoder.singleValueContainer().decode(Int.self)
+        } catch {
+            throw PersistedDataError.invalidValue(field: .sequenceNo)
+        }
         guard let value = ChunkSequence(number) else {
             throw PersistedDataError.invalidValue(field: .sequenceNo)
         }
@@ -1409,7 +1423,7 @@ struct MeetingStateMachineTests {
 | FR-REC-06 | 時間軸（INV-08） / FR-REC-06 経過時間は累積サンプル数と閉じた空白の合計だけで決まる（INV-08） | MinutesDomainTests（`AudioTimelineTests`） | 一部通過（2026-12-07。Mac の `swift test` とシミュレータ。時計を進めても変わらないことは §13.1 の 9 で足す） |
 | SEC-INP-01、TST-SEC-06 | ID と検証 / TST-SEC-06 UUID の形式でない文字列は拒否される（SEC-INP-01）、TST-SEC-06 小文字の UUID は受け付け、同じ表記に戻る（SEC-INP-01）。ID と検証 ── 連番 / TST-SEC-06 範囲外の連番（−1・1,000,000）は拒否される（SEC-INP-01）、TST-SEC-06 境界の 0 と 999,999 は受け付ける（SEC-INP-01）、TST-SEC-06 ファイル名の部品は 6 桁のゼロ埋めになる（SEC-INP-01） | MinutesDomainTests（`MeetingIDTests`・`ChunkSequenceTests`） | 通過（会議 ID は 2026-12-02、連番は 2026-12-06。Mac の `swift test` とシミュレータ） |
 | FR-REC-03 | ID と検証 ── 連番 / FR-REC-03 連番は文字列の順ではなく数値の大小で並ぶ | MinutesDomainTests（`ChunkSequenceTests`） | 通過（2026-12-06。Mac の `swift test` とシミュレータ） |
-| SEC-INP-03、TST-RCV-04 | ID と検証 / TST-RCV-04 不正な会議 ID を含む永続データはクラッシュせず PersistedDataError になる（SEC-INP-03）、SEC-INP-03 会議 ID は小文字の文字列で符号化され、復号すると同じ値に戻る。ID と検証 ── 連番 / TST-RCV-04 範囲外の連番を含む永続データはクラッシュせず PersistedDataError になる（SEC-INP-03）、SEC-INP-03 連番は整数で符号化され、復号すると同じ値に戻る | MinutesDomainTests（`MeetingIDTests`・`ChunkSequenceTests`） | 一部通過（2026-12-06。Mac の `swift test` とシミュレータ。会議 ID・連番の部分。未知の状態は §13.1 の 6 で足す） |
+| SEC-INP-03、TST-RCV-04 | ID と検証 / TST-RCV-04 不正な会議 ID を含む永続データはクラッシュせず PersistedDataError になる（SEC-INP-03）、TST-RCV-04 文字列でない会議 ID（数値・null・真偽値・オブジェクト）を含む永続データは PersistedDataError になる（SEC-INP-03）、SEC-INP-03 会議 ID は小文字の文字列で符号化され、復号すると同じ値に戻る。ID と検証 ── 連番 / TST-RCV-04 範囲外の連番を含む永続データはクラッシュせず PersistedDataError になる（SEC-INP-03）、TST-RCV-04 整数でない連番（文字列・null・小数・Int に収まらない数）を含む永続データは PersistedDataError になる（SEC-INP-03）、SEC-INP-03 連番は整数で符号化され、復号すると同じ値に戻る | MinutesDomainTests（`MeetingIDTests`・`ChunkSequenceTests`） | 一部通過（2026-12-06。Mac の `swift test` とシミュレータ。会議 ID・連番の部分。型の違う値の 2 件は 2026-12-12 に Mac とシミュレータで通過。未知の状態は §13.1 の 6 で足す） |
 | SEC-LOG-02・03、TST-SEC-07 | ログ / TST-SEC-07 欄は閉じた列挙型と数値だけから… | MinutesDomainTests | 未実装 |
 | SEC-LOG-04 | エラー / SEC-LOG-04 エラーの値は文字列・パス・日時を持たない | MinutesDomainTests | 未実装 |
 | NFR-UX-04 | エラー / NFR-UX-04 すべての分類が問題の種類に写る | MinutesDomainTests | 未実装 |
@@ -1426,7 +1440,7 @@ struct MeetingStateMachineTests {
 | TST-CI-08 | 起動の引数 / TST-CI-08 Release では引数があっても本番の構成になる | MinutesApplicationTests | 未実装 |
 | SEC-LOG-01 | 規則 `no_print_logging`・`no_direct_logger`（[dev-environment.md](dev-environment.md) §6） | 静的解析 | 通過 |
 | SEC-NET-05・06、SEC-PLT-04・05、SEC-DAT-07 | 設定の検査・依存の検査・規則 `no_webkit`・`no_direct_user_defaults`（[dev-environment.md](dev-environment.md) §6・§8・§9） | 静的解析 | 通過（自己試験） |
-| NFR-MNT-01 | `Package.swift` の言語モードと警告の設定（§2.2） | ビルド | 作業単位 2 の後 |
+| NFR-MNT-01 | `Package.swift` の言語モード（`swiftLanguageModes: [.v6]`）と警告の設定（`.treatAllWarnings(as: .error)`。§2.2）でのビルドとテスト。専用のテストはなく、`check.sh` の手順 6（アプリのビルドが Package を含む）と手順 7（Package のテスト 17 件。`MinutesDomainTests`。Mac とシミュレータ）で確かめる | ビルド | 通過（2026-12-12。手順 6・7。[dev-environment.md](dev-environment.md) §4.1 の手順 7 の行と同じ実行） |
 
 ---
 

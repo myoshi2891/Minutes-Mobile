@@ -21,8 +21,14 @@ public struct MeetingID: Hashable, Sendable, Codable, CustomStringConvertible {
         uuid.uuidString.lowercased()
     }
 
+    /// 文字列でない値（数値・null など）で単一の値の復号が失敗した場合も、形式の検証に通らない値と同じ失敗にする（SEC-INP-03）
     public init(from decoder: any Decoder) throws {
-        let text = try decoder.singleValueContainer().decode(String.self)
+        let text: String
+        do {
+            text = try decoder.singleValueContainer().decode(String.self)
+        } catch {
+            throw PersistedDataError.invalidValue(field: .meetingID)
+        }
         guard let value = MeetingID(validating: text) else {
             throw PersistedDataError.invalidValue(field: .meetingID)
         }
@@ -45,9 +51,17 @@ public struct ChunkSequence: Hashable, Comparable, Sendable, Codable {
         self.value = value
     }
 
-    /// 永続データは整数 1 つで表す。init(_:) と同じ範囲で検証し、範囲外の値から作らない（fileStem に届かせない）
+    /// 永続データは整数 1 つで表す。init(_:) と同じ範囲で検証し、範囲外の値から作らない（fileStem に届かせない）。
+    /// 整数でない値（文字列・null・小数・Int に収まらない数）で単一の値の復号が失敗した場合も、範囲外の値と同じ失敗にする
+    /// （SEC-INP-03）。DecodingError だけを写さない: JSONDecoder は、Int に収まらない数（7.5・1e100）では DecodingError でない
+    /// エラーを投げる（2026-12-12 に Mac で確かめた）。do の中は単一の値の復号だけなので、どの失敗もこの項目の値が読めないことを示す
     public init(from decoder: any Decoder) throws {
-        let number = try decoder.singleValueContainer().decode(Int.self)
+        let number: Int
+        do {
+            number = try decoder.singleValueContainer().decode(Int.self)
+        } catch {
+            throw PersistedDataError.invalidValue(field: .sequenceNo)
+        }
         guard let value = ChunkSequence(number) else {
             throw PersistedDataError.invalidValue(field: .sequenceNo)
         }

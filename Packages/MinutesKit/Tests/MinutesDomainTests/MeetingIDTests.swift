@@ -42,6 +42,19 @@ struct MeetingIDTests {
         }
     }
 
+    @Test(
+        "TST-RCV-04 文字列でない会議 ID（数値・null・真偽値・オブジェクト）を含む永続データは PersistedDataError になる（SEC-INP-03）",
+        arguments: ["[123]", "[null]", "[true]", "[{}]"],
+    )
+    func rejectsNonStringPersistedValue(json: String) {
+        // Arrange
+        let data = Data(json.utf8)
+        // Act と Assert
+        #expect(throws: PersistedDataError.invalidValue(field: .meetingID)) {
+            try JSONDecoder().decode([MeetingID].self, from: data)
+        }
+    }
+
     @Test("SEC-INP-03 会議 ID は小文字の文字列で符号化され、復号すると同じ値に戻る")
     func roundTrip() throws {
         // Arrange

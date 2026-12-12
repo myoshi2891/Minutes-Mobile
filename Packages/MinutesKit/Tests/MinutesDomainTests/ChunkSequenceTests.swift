@@ -55,6 +55,19 @@ struct ChunkSequenceTests {
         }
     }
 
+    @Test(
+        "TST-RCV-04 整数でない連番（文字列・null・小数・Int に収まらない数）を含む永続データは PersistedDataError になる（SEC-INP-03）",
+        arguments: ["[\"7\"]", "[null]", "[7.5]", "[1e100]"],
+    )
+    func rejectsNonIntegerPersistedValue(json: String) {
+        // Arrange
+        let data = Data(json.utf8)
+        // Act と Assert
+        #expect(throws: PersistedDataError.invalidValue(field: .sequenceNo)) {
+            try JSONDecoder().decode([ChunkSequence].self, from: data)
+        }
+    }
+
     @Test("SEC-INP-03 連番は整数で符号化され、復号すると同じ値に戻る")
     func roundTrip() throws {
         // Arrange
