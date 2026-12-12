@@ -10,10 +10,10 @@
 
 | 順 | 文書 | 対応する基本設計 | 状態 |
 | --- | --- | --- | --- |
-| 1 | [dev-environment.md](dev-environment.md) | [dev-environment.md](../02-basic-design/dev-environment.md) | 初版（2026-11-16）。検査基盤は実装し、動かして確かめた。プロジェクト設定の変更は次の作業単位。長いスクリプトの全文のコード片は分冊 [dev-environment-scripts.md](dev-environment-scripts.md)（2026-11-21） |
-| 2 | [architecture.md](architecture.md) | [architecture.md](../02-basic-design/architecture.md) | 初版（2026-11-16。実装前） |
+| 1 | [dev-environment.md](dev-environment.md) | [dev-environment.md](../02-basic-design/dev-environment.md) | 初版（2026-11-16）。検査基盤とプロジェクト設定（作業単位 2。2026-12-02）を実装し、動かして確かめた。長いスクリプトの全文のコード片は分冊 [dev-environment-scripts.md](dev-environment-scripts.md)（2026-11-21）、`.swiftlint.yml` の全文は分冊 [dev-environment-lint.md](dev-environment-lint.md)（2026-12-02） |
+| 2 | [architecture.md](architecture.md) | [architecture.md](../02-basic-design/architecture.md) | 初版（2026-11-16）。2026-12-06 に UD-10 で再確認し、共通基盤を実装中（§13.1 の 1〜5。3 の未知の状態は 6 で、5 の時計の部分は 9 で） |
 | 3 | [recording.md](recording.md) | [recording.md](../02-basic-design/recording.md) | 初版（2026-11-16。実装前） |
-| 4 | [storage.md](storage.md) | [storage.md](../02-basic-design/storage.md) | 初版（2026-11-16。実装前）。SQLite のラッパーのコード片は分冊 [storage-sqlite.md](storage-sqlite.md)（2026-11-29） |
+| 4 | [storage.md](storage.md) | [storage.md](../02-basic-design/storage.md) | 初版（2026-11-16。実装前）。SQLite のラッパーと表のコード片は分冊 [storage-sqlite.md](storage-sqlite.md)（2026-11-29。Chunk の登録の取引は 2026-12-12） |
 | 5 | [transcription.md](transcription.md) | [transcription.md](../02-basic-design/transcription.md) | 初版（2026-11-16。実装前） |
 | 6 | [ui.md](ui.md) | [ui.md](../02-basic-design/ui.md) | 初版（2026-11-16。実装前） |
 | 7 | [export.md](export.md) | [export.md](../02-basic-design/export.md) | 初版（2026-11-16。実装前） |

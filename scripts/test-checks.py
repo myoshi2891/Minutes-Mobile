@@ -204,9 +204,46 @@ def settings_sdk_timeout_case() -> None:
             failures.append(f"settings: {label}: SDK の版の問い合わせの扱いが違う（{name!r}・判定できない {raised}・{elapsed:.1f} 秒）")
 
 
+def settings_fstat_error_case() -> None:
+    """load_plist で開いた記述子の fstat が失敗したら、記述子を閉じてから経路つきの Unreadable にすること（OSError のまま
+    main を抜けて、終了コード 2 の診断を出せなくならない）。"""
+    global count
+    count += 1
+    spec = importlib.util.spec_from_file_location("check_project_settings", SCRIPTS / "check-project-settings.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "Info.plist"
+        path.write_bytes(plistlib.dumps({}))
+        saved_fstat, saved_close = os.fstat, os.close
+        closed: List[int] = []
+
+        def failing_fstat(descriptor: int) -> os.stat_result:
+            raise OSError(5, "fstat の失敗（試験）")
+
+        def recording_close(descriptor: int) -> None:
+            closed.append(descriptor)
+            saved_close(descriptor)
+
+        os.fstat, os.close = failing_fstat, recording_close
+        try:
+            module.load_plist(path)
+            outcome = "例外なし"
+        except module.Unreadable as error:
+            outcome = "Unreadable" if str(path) in str(error) else f"経路のない Unreadable（{error}）"
+        except OSError as error:
+            outcome = f"OSError のまま（{error!r}）"
+        finally:
+            os.fstat, os.close = saved_fstat, saved_close
+    if outcome != "Unreadable" or len(closed) != 1:
+        failures.append(f"settings: fstat の失敗の扱いが違う（{outcome}・閉じた記述子 {len(closed)} 個）")
+
+
 def test_settings() -> None:
     global count
     settings_sdk_timeout_case()
+    settings_fstat_error_case()
     count += 1
     sample = '{"a": ["x,]", "y",], "b": {"c": "d,}",},}'
     if json.loads(strip_trailing_commas(sample)) != {"a": ["x,]", "y"], "b": {"c": "d,}"}}:
@@ -4972,16 +5009,22 @@ def pre_push_interrupted_case() -> None:
         # 専用の作業ツリーを移したまま強制終了しても、次の検査が元の場所に戻して検査する（登録が古いままの場合を含む）。
         # フックと同じく、移す前に管理ディレクトリ（実体のパス）を移し先の admin に記録する。記録がない・合わない移し先は、
         # 移さず・登録も直さず・消さずに止める（印だけでは、印のある別の作業ツリーと区別できない）
-        admin = os.path.realpath(git("-C", str(snapshot), "rev-parse", "--path-format=absolute", "--git-dir"))
-        for label, registered, record in (("登録も移した", True, admin), ("登録が古いまま", False, admin),
-                                          ("記録がない", False, None), ("記録が合わない", False, admin + "-other")):
+        # 前の場面の戻しが失敗して専用の作業ツリーがないなら、git の操作と一時の置き場所の作成の前に、名前のある失敗として止める
+        scenarios: List[Tuple[str, bool, Optional[str]]] = []
+        if not (snapshot / ".git").is_file():
+            failures.append(f"pre-push: 移したまま終わった場合を試す専用の作業ツリーがない（{snapshot}）")
+        else:
+            admin = os.path.realpath(git("-C", str(snapshot), "rev-parse", "--path-format=absolute", "--git-dir"))
+            scenarios = [("登録も移した", True, admin), ("登録が古いまま", False, admin),
+                         ("記録がない", False, None), ("記録が合わない", False, admin + "-other")]
+        for label, registered, record in scenarios:
             count += 1
             out.unlink(missing_ok=True)
-            held = Path(f"{snapshot}.work.killed")
-            held.mkdir()
             if not (snapshot / ".git").is_file():
                 failures.append(f"pre-push: 移したまま終わった場合（{label}）を試す専用の作業ツリーがない（{snapshot}）")
                 break
+            held = Path(f"{snapshot}.work.killed")
+            held.mkdir()
             if record is not None:
                 (held / "admin").write_text(record, encoding="utf-8")
             if registered:
@@ -6995,7 +7038,7 @@ def tracked_case(label: str, want_code: int, want_text: str, ignore: Optional[st
                  files: Optional[Dict[str, str]] = None, repository: bool = True,
                  after_add: Optional[Callable[[Path], None]] = None,
                  extra_env: Optional[Callable[[Path], Dict[str, str]]] = None,
-                 subdirectory: Optional[str] = None) -> None:
+                 subdirectory: Optional[str] = None, name: str = "repository") -> None:
     """一時ディレクトリに Git のリポジトリを作り、.gitignore を越えて（--force）ファイルをインデックスに入れてから検査する。
     after_add はインデックスに入れた後に作業ツリー・インデックスを変える。extra_env は検査の実行にだけ足す変数を返す。
     準備と検査は、開発者の設定とリポジトリを指す変数を引き継がない 1 つの環境（isolated_git_env）で行う。
@@ -7003,7 +7046,7 @@ def tracked_case(label: str, want_code: int, want_text: str, ignore: Optional[st
     同じ親の下に入り、準備の失敗・正常な終了のどちらでも親ごと消える）。"""
     env = isolated_git_env()
     with tempfile.TemporaryDirectory() as parent:
-        root = Path(parent) / "repository"
+        root = Path(parent) / name
         root.mkdir()
         directory = str(root)
         contents = {"Sources/App.swift": "let a = 1\n"}
@@ -7070,6 +7113,12 @@ def tracked_replace_gitignore(root: Path) -> None:
     original = output("rev-parse", ":.gitignore")
     replacement = output("hash-object", "-w", str(good))
     output("replace", original, replacement)
+
+
+def tracked_untracked_nested_gitignore(root: Path) -> None:
+    """取り消しの行を持つ入れ子の .gitignore を、インデックスに入れずに作業ツリーにだけ作る。"""
+    (root / "Tests").mkdir(parents=True, exist_ok=True)
+    (root / "Tests" / ".gitignore").write_text("!*.wav\n", encoding="utf-8")
 
 
 def tracked_symlink_gitignore(root: Path) -> None:
@@ -7162,6 +7211,8 @@ def test_tracked() -> None:
     # --root はリポジトリの起点に限る（下位のディレクトリでは、その下だけを検査して合格にしうる）
     tracked_case("--root がリポジトリの下位のディレクトリなら読めないとする", 2, "リポジトリの起点",
                  files={"Tests/rec.wav": "RIFF"}, subdirectory="Sources")
+    # 起点の名前の末尾の空白は名前の一部である（git の出力から改行だけを除く。strip で別のディレクトリと見なさない）
+    tracked_case("末尾に空白のある名前のリポジトリを起点として認める", 0, "OK", name="repository ")
     tracked_case("インデックスにない .gitignore は合格にしない", 1, "インデックスにない",
                  after_add=lambda root: tracked_git(root, "rm", "--cached", "--quiet", ".gitignore"))
     # シンボリックリンク（mode 120000）の .gitignore は、blob に必須の行があっても合格にしない（git は規則を読まない）
@@ -7176,8 +7227,10 @@ def test_tracked() -> None:
     # git を起動できない（PATH にない）場合も、例外で落ちずに「読めない」（終了コード 2）で失敗する
     tracked_case("git を起動できない", 2, "git を起動できない", extra_env=lambda root: {"PATH": str(root.parent / "no-git")})
     # パスの指定の解釈を変える変数は外す（:(glob) を名前そのものとして読ませて、入れ子の .gitignore を見落とさない）
+    # 入れ子の .gitignore はインデックスに入れずに（after_add で）作る。インデックスにあるとスナップショットから見つかり、
+    # パスの指定（:(glob)**/.gitignore）を通らない
     tracked_case("外から引き継いだ GIT_LITERAL_PATHSPECS で入れ子の .gitignore を見落とさない", 1, "Tests/.gitignore",
-                 files={"Tests/.gitignore": "!*.wav\n"}, extra_env=lambda root: {"GIT_LITERAL_PATHSPECS": "1"})
+                 after_add=tracked_untracked_nested_gitignore, extra_env=lambda root: {"GIT_LITERAL_PATHSPECS": "1"})
     # 置き換えのオブジェクトで、インデックスの .gitignore を合格する内容に見せかけさせない
     tracked_case("置き換えのオブジェクトを使わずにインデックスの内容を読む", 1, "*.wav の行がない",
                  ignore=replaced(OK_GITIGNORE, "*.wav\n", ""), after_add=tracked_replace_gitignore)
@@ -8420,6 +8473,83 @@ def run_docs_cases() -> None:
         ("画像を含むリンクの画像", "[![図](missing.png)](../README.md)", "missing.png"),
         ("画像の文の中のリンクの外側の画像", "![図 [内](../README.md)](missing.png)", "missing.png"),
         ("画像の中のリンクで無効になる外側", "[外 ![図 [内](../README.md)](../README.md)](missing.md)", ""),
+        # HTML のタグは 1 つの塊。属性の中の括弧はリンクにならず、囲むリンクを無効にしない。タグの間の入れ子のリンクは外側を無効にする
+        ("タグの属性の中のリンクの形の外側", '[外 <span title="[内](../README.md)">注</span>](missing.md)', "missing.md"),
+        ("タグの属性の中の「]」", '[外 <span title="]">注</span>](missing.md)', "missing.md"),
+        ("行をまたぐタグの属性の中のリンクの形", '[外 <span\ntitle="[内](../README.md)">注</span>](missing.md)', "missing.md"),
+        ("タグの属性の中の逆引用符の後のリンク", '<span title="`">注</span> [例](missing.md) 続き `', "missing.md"),
+        ("タグの間の入れ子のリンクの外側", "[外 <b>[内](../README.md)</b>](missing.md)", ""),
+        # タグの中の空白は空白・タブと高々 1 つの行末だけ（全角空白・NBSP で区切ったものはタグでなく、属性の形はリンクになる）
+        ("タブで区切ったタグの属性の中のリンクの形", '[外 <span\ttitle="[内](../README.md)">注</span>](missing.md)', "missing.md"),
+        ("全角空白で区切ったタグの形の中のリンク", '[外 <span　title="[内](../README.md)">注</span>](missing.md)', ""),
+        ("NBSP で区切ったタグの形の中のリンク", '[外 <span title="[内](../README.md)">注</span>](missing.md)', ""),
+        # タグを空白にした行だけでリンク先とタイトルを読むと、元の文では成立しないリンクが成立して見える。元の文（タグを残した行）でも
+        # 成立するものだけをリンクにする（タイトルの位置のタグ・山括弧の形のタグの後のリンク先）。文の中のタグは成立を妨げない
+        ("タイトルの位置のタグで成立しないリンク", "[例](missing.md <b>)", ""),
+        ("山括弧の形のタグの後のリンク先で成立しないリンク", "[例](<b>missing.md)", ""),
+        ("行をまたぐタイトルの位置のタグで成立しないリンク", "[例](missing.md\n<b>)", ""),
+        ("文の中のタグのあるリンク", "[例 <b>x</b>](missing.md)", "missing.md"),
+        # ラベルの中のタグは、区切りの判定からは除くが、ラベルの文字として定義と照合する（定義のラベルもタグを含む）
+        ("ラベルにタグを含む省略形の参照", "[a <b>x</b>][]\n\n[a <b>x</b>]: missing.md", "missing.md"),
+        ("ラベルにタグを含む参照", "[例][a <b>x</b>]\n\n[a <b>x</b>]: missing.md", "missing.md"),
+        ("ラベルにタグを含む短縮形の参照", "[a <b>x</b>]\n\n[a <b>x</b>]: missing.md", "missing.md"),
+        # 成立しない外側のリンクのタイトルの逆引用符はコードを開く（コードの中のリンクの形は確かめない）。
+        # 成立するリンクのタイトルの逆引用符はコードを開かない（上の「タイトルの中の逆引用符の後のリンク」）
+        ("成立しない外側のリンクのタイトルの逆引用符", '[外 [内](../README.md)](../README.md "題 `") [後](missing.md) 続き `', ""),
+        # 閉じない逆引用符は直前の「!」と「[」を隔てる（「!``[外」は画像でなく、内側のリンクで無効になる外側のリンク）
+        ("閉じない逆引用符の後の外側のリンクのタイトルの逆引用符",
+         '!``[外 [内](../README.md)](../README.md "題 `") [後](missing.md) 続き `', ""),
+        # 山括弧のリンク先の中のエスケープした「<」「>」はリンク先の文字（最初のエスケープしていない「>」で閉じる）
+        ("山括弧のリンク先の中のエスケープした「>」", "[例](<missing\\>file.md>)", "missing>file.md"),
+        ("山括弧のリンク先の中のエスケープした「<」", "[例](<missing\\<file.md>)", "missing<file.md"),
+        ("山括弧のリンク先の中のエスケープしていない「<」", "[例](<missing<file.md>)", ""),
+        # 引用の中で閉じていないコメントは、閉じる印のある行か引用の終わりまで続く
+        ("引用の中の行をまたぐコメントの中のリンク", "> <!-- 注\n> [例](missing.md)\n> -->", ""),
+        ("引用の中のコメントを閉じる行のリンク", "> <!-- 注\n> [例](missing.md) -->", ""),
+        ("引用の中のコメントの空の引用の行の後", "> <!-- 注\n>\n> [例](missing.md)\n> -->", ""),
+        ("引用の中のコメントが閉じた後のリンク", "> <!-- 注\n> -->\n> [例](missing.md)", "missing.md"),
+        ("引用が終わった後のリンク", "> <!-- 注\n\n[例](missing.md)", "missing.md"),
+        # 箇条書きの項目の中の引用で開いたコメントは、その項目を出た行で終わる（項目の外の引用は別のブロックで、HTML のブロックは
+        # 怠惰な続きの行にならない）。項目の中の行は、閉じる行も含めてコメントの中
+        ("箇条書きの中の引用のコメントの後の項目の外の引用", "- 項目\n  > <!-- 注\n> [例](missing.md)", "missing.md"),
+        ("箇条書きの中の引用のコメントの項目の中の続き", "- 項目\n  > <!-- 注\n  > [例](missing.md)\n  > -->", ""),
+        ("箇条書きの中の引用のコメントの項目の中の閉じる行", "- 項目\n  > <!-- 注\n  > [例](missing.md) -->", ""),
+        # 引用の中の箇条書きの項目で開いたコメントは、同じ深さの引用の次の項目（項目を出た行）で終わる。項目の中の行・空の引用の
+        # 行の後の項目の中の行はコメントの中
+        ("引用の中の箇条書きのコメントの後の次の項目", "> - 項目\n>   <!-- 注\n> - [例](missing.md)", "missing.md"),
+        ("引用の中の箇条書きのコメントの後の項目の外の段落", "> - 項目\n>   <!-- 注\n> [例](missing.md)", "missing.md"),
+        ("引用の中の箇条書きのコメントの項目の中の続き", "> - 項目\n>   <!-- 注\n>   [例](missing.md)\n>   -->", ""),
+        ("引用の中の箇条書きのコメントの空の行の後の項目の中", "> - 項目\n>   <!-- 注\n>\n>   [例](missing.md)\n>   -->", ""),
+        # 深い引用の行も、コメントを開いた深さの印だけを除いた本文の字下げで、項目を出たかを判定する
+        ("引用の中の箇条書きのコメントの後の項目の外の深い引用", "> - 項目\n>   <!-- 注\n> > [例](missing.md)", "missing.md"),
+        ("引用の中の箇条書きのコメントの項目の中の深い引用", "> - 項目\n>   <!-- 注\n>   > [例](missing.md)\n>   -->", ""),
+        # 途中の深さの引用の箇条書きの項目の中の、深い引用で開いたコメントは、引用の深さが変わらなくても、途中の深さで
+        # 項目を出た行で終わる。途中の深さで項目の中に字下げした続きの行はコメントの中
+        ("途中の深さの箇条書きの中の深い引用のコメントの後の項目の外", "> - 項目\n>   > <!-- 注\n> > [例](missing.md)", "missing.md"),
+        ("途中の深さの箇条書きの中の深い引用のコメントの項目の中の続き",
+         "> - 項目\n>   > <!-- 注\n>   > [例](missing.md)\n>   > -->", ""),
+        ("2 段の途中の深さの箇条書きの中のコメントの後の項目の外",
+         "> > - 項目\n> >   > <!-- 注\n> > > [例](missing.md)", "missing.md"),
+        ("入れ子の途中の深さの箇条書きの中のコメントの後の内側の項目の外",
+         "> - 項目\n>   > - 内\n>   >   > <!-- 注\n>   > > [例](missing.md)", "missing.md"),
+        ("入れ子の途中の深さの箇条書きの中のコメントの内側の項目の中の続き",
+         "> - 項目\n>   > - 内\n>   >   > <!-- 注\n>   >   > [例](missing.md)\n>   >   > -->", ""),
+        # コメントの中身の行（箇条書きの形でも）は、途中の深さの項目として数えない。数えると、後のコメントがその偽の
+        # 項目の中で開いたことになり、項目の外に見える行でコメントが終わって、コメントの中のリンクを確かめてしまう
+        ("コメントの中の箇条書きの形の行を途中の深さの項目に数えない",
+         "> > <!-- 注\n> > - 偽\n> > -->\n> >   > <!-- 注2\n> > > [例](missing.md)\n> > > -->", ""),
+        # 対照: 本物の項目なら、同じ形の行でコメントは終わる
+        ("本物の途中の深さの項目の中のコメントの後の項目の外",
+         "> > - 項目\n> >   > <!-- 注2\n> > > [例](missing.md)\n> > > -->", "missing.md"),
+        # 引用の中のフェンスの中身の行（箇条書きの形でも）は、途中の深さの項目として数えない（コメントの中身と同じ）
+        ("フェンスの中の箇条書きの形の行を途中の深さの項目に数えない",
+         "> > ```text\n> > - 偽\n> > ```\n> >   > <!-- 注2\n> > > [例](missing.md)\n> > > -->", ""),
+        # 深い引用から戻って段落が始まると引用の中の判定（quoted_code）は始め直すが、コメントを囲む同じ深さの項目は
+        # 深さごとの判定で覚えている。項目を出た次の項目でコメントは終わり、項目の中に字下げした続きの行はコメントの中
+        ("深い引用から戻った箇条書きの中のコメントの後の次の項目",
+         "> - 項目\n>   > 深い\n>\n>   <!-- 注\n> - [例](missing.md)", "missing.md"),
+        ("深い引用から戻った箇条書きの中のコメントの項目の中の続き",
+         "> - 項目\n>   > 深い\n>\n>   <!-- 注\n>   [例](missing.md)\n>   -->", ""),
         ("エスケープした「!」の入れ子の外側", "\\![外 [内](../README.md)](missing.md)", ""),
         ("段落をまたぐ括弧", "[例\n\n続き](missing.md)", ""),
         ("次の行のリンク先", '[例](\nmissing.md)', "missing.md"),

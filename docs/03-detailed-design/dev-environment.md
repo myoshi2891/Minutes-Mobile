@@ -19,12 +19,12 @@
 
 検査の仕組みは、機能の実装より先に入れる（BD-DEV-02）。本書の内容は 2 つの作業単位に分かれる。
 
-| 作業単位 | 内容 | 状態（2026-11-16） |
+| 作業単位 | 内容 | 状態 |
 | --- | --- | --- |
-| 1. 検査基盤 | 開発ツールの導入、検査スクリプト、静的解析の規則と試験、設定・依存・文書の検査、フックのファイル、`.gitignore`（§2〜§10） | **実装し、動かして確かめた**（結果は §17） |
-| 2. プロジェクト設定 | `project.xcproj` の設定変更、`Packages/MinutesKit` とテストターゲットの追加、プライバシーマニフェスト、フックの有効化（§11〜§14） | **設計のみ**（次の作業単位で実施する） |
+| 1. 検査基盤 | 開発ツールの導入、検査スクリプト、静的解析の規則と試験、設定・依存・文書の検査、フックのファイル、`.gitignore`（§2〜§10） | **実装し、動かして確かめた**（2026-11-16。結果は §17） |
+| 2. プロジェクト設定 | `project.xcproj` の設定変更、`Packages/MinutesKit` とテストターゲットの追加、プライバシーマニフェスト、フックの有効化（§11〜§14） | **実装した**（2026-12-02） |
 
-作業単位 2 が済むまで、`scripts/check.sh` の手順 1・4・7〜9 は失敗する（§4.1 の「現在の結果」）。失敗は検査が正しく働いている結果であり、検査を弱めて通すことはしない。
+作業単位 2 が済むまでは、`scripts/check.sh` の手順 1・4・7〜9 が失敗していた。失敗は検査が正しく働いた結果であり、検査を弱めて通してはいない。作業単位 2 の後は、手順 0〜10 がすべて通る。手順ごとの結果と確かめた日は、§4.1 の「現在の結果」にある。
 
 ---
 
@@ -186,15 +186,15 @@ gitleaks    8.30.1 x86_64 gitleaks/gitleaks        v8.30.1 gitleaks_8.30.1_darwi
 | 順 | 検査 | 実行するもの | 検査の自己試験 | 現在の結果（2026-11-16） |
 | --- | --- | --- | --- | --- |
 | 0 | 開発ツールの版 | `setup-tools.sh --verify` | `test-checks.py versions` | 通過（1 秒） |
-| 1 | 整形 | `swiftformat --lint`（書き換えない） | — | **失敗**: テンプレートの `ContentView.swift` の import の並び順（`sortImports`） |
+| 1 | 整形 | `swiftformat --lint`（書き換えない） | — | 通過（2026-12-01。テンプレートの `ContentView.swift` の import の並び順（`sortImports`）を `swiftformat .` で直した） |
 | 2 | 静的解析 | `swiftlint lint`（警告もエラー） | `test-lint-rules.py` | 通過（3 秒） |
 | 3 | 秘密情報と、録音データの混入 | `gitleaks-history.sh`（`gitleaks git` で全履歴。検出した値は伏せる）と `check-tracked-files.py`（§7.1） | `test-checks.py gitleaks tracked` | 通過（54 秒。415 コミット。2026-11-27） |
-| 4 | プロジェクト設定とプライバシーマニフェスト | `check-project-settings.py` | `test-checks.py settings` | **失敗**: 違反 8 件（§12 の変更と、§14.1 のマニフェストの作成で解消する。2026-11-27） |
+| 4 | プロジェクト設定とプライバシーマニフェスト | `check-project-settings.py` | `test-checks.py settings` | 通過（2026-12-01。違反 8 件を §12.1 の変更と §14.1 のマニフェストの作成で解消した。Bundle Identifier の警告は残る） |
 | 5 | 依存 | `check-dependencies.py` | `test-checks.py dependencies` | 通過（1 秒） |
 | 6 | ビルド | `xcodebuild build`（機種を特定しないシミュレータ向け） | — | 通過（15 秒） |
-| 7 | 単体・結合テスト | `swift test`（Package）と `xcodebuild test`（UI テストを除く） | — | **失敗**: Package とテストターゲットがない |
-| 8 | カバレッジ | `coverage-report.py`（初期は警告だけ） | `test-checks.py coverage` | **失敗**: Package がない（一時的に置いた Package では通過した。§17.3） |
-| 9 | UI テスト | `xcodebuild test`（UI テストだけ） | — | **失敗**: テストターゲットがない |
+| 7 | 単体・結合テスト | `swift test`（Package）、`xcodebuild test`（アプリのスキーム。UI テストを除く）、Package の中の `xcodebuild test`（スキーム `MinutesKit-Package`。シミュレータ。§11.2） | — | 通過（2026-12-12。155 秒。Package のテスト 17 件（`MinutesDomainTests`。Mac とシミュレータ）。アプリ側のテストは 0 件） |
+| 8 | カバレッジ | `coverage-report.py`（初期は警告だけ） | `test-checks.py coverage` | 通過（2026-12-12。5 秒。行 100.0%（`Identifiers.swift` 55 行・`AudioTimeline.swift` 35 行の 2 ファイル。`Failures.swift` は実行する行がなく数えられない）。アプリ側は未実装の警告。§4.4） |
+| 9 | UI テスト | `xcodebuild test`（UI テストだけ） | — | 通過（2026-12-02。73 秒。テストは 0 件。最初の UI テストは ui の実装で書く） |
 | 10 | 文書の整合 | `verify-docs.py` | `test-checks.py docs` | 通過（48 秒。2026-11-27）。ブランチ `docs/detailed-design` の取り込みで生じた、詳細設計 6 文書の申し送りの解決の表の食い違い 32 件は、レビュー対応（45 回目）で詳細設計を基本設計に合わせて解消した（検査は弱めていない） |
 
 - 手順 10 は詳細設計で足した（基本設計 §6.1 も同じ作業で直した）。文書がこのリポジトリの正であり、コード片と実ファイルの一致（NFR-MNT-04）を人の目だけに頼らないためである。
@@ -250,7 +250,7 @@ gitleaks    8.30.1 x86_64 gitleaks/gitleaks        v8.30.1 gitleaks_8.30.1_darwi
 ### 4.4 カバレッジ（`scripts/coverage-report.py`）
 
 - Package: `swift test --enable-code-coverage` が出す JSON のうち、`Packages/MinutesKit/Sources/` 配下のファイルだけを数える。合計にはテストコードと自動生成のファイルが混ざるためである（実測で、合計 59%・本体 50% と食い違った）。`Sources/MinutesTestSupport/`（テストだけが使う差し替えの部品。§11）は本体ではないので数えない（本体の 6 ターゲット `MinutesDomain`・`MinutesApplication`・`MinutesStorage`・`MinutesAudio`・`MinutesTranscription`・`MinutesSystem` だけを数える）。目標は 90%（TST-CI-07）で、初期は警告だけを出す。
-- アプリ側（全体 70%）の集計は、アプリのテストターゲットを足す作業で実装する。それまで手順 8 は「未実装」の警告を出す。
+- アプリ側（全体 70%）の集計は、アプリの最初のテストを書く作業（ui の実装）で実装する。それまで手順 8 は「未実装」の警告を出す（2026-12-02 に時期を改めた。アプリのテストターゲットは作業単位 2 で足したが、テストが 0 件で測るものがないため。検査は弱めていない）。
 - 手順 7・8 は `.build/minutes-coverage.lock` のロックを持って行う（手順 7 は写しの削除から記録の公開まで、手順 8 は記録の読み取りから集計まで。同じ作業ツリーで並行に走る測定が互いの写しと記録を置き換えないようにする。取得は `take_lock` で行い、取得と持ち主の記録の間の中断を控える。ロックがあれば待たずに失敗する。解放は持ち主の印を先に外してから `rmdir` する。解放の途中で中断されてもロックが残るだけで、終了の trap が別の実行の取り直したロックを消さない。残ったロックは案内のとおり削除する）。手順 7 は、測る入力を固定する。入力の識別子（下の `commit <HEAD>` / `worktree <ツリーのハッシュ>`）が指すツリーを一時のインデックスに読み込み、`Packages/` を手順 2 と同じ `write_index_entries` で blob のまま（smudge のフィルタ・改行の変換を掛けず、測る内容を識別子のツリーの内容と一致させる）リポジトリ直下の `.build/minutes-coverage-input` に書き出し（`git archive` は `export-ignore` で試験用のファイルを省きうるので使わない。書き出せなければ測らない。直下の `.build` は整形・静的解析・入れ子の設定の列挙・Git がすべて除外する）、その写しを対象に、測定ごとに専用の出力先（`swift test --scratch-path` に渡す一時ディレクトリ）で `swift test --enable-code-coverage` を実行し（手順 8 は写しの `Sources` の行を数える）、その出力先の JSON（`--show-codecov-path` も同じ `--scratch-path` で求める）だけを `Packages/MinutesKit/.build/minutes-coverage.json` に写す。同じ Package を対象にした別の `swift test` が共有の出力先（`.build`）の JSON を上書きしても、手順 7 の記録に混ざらない（毎回ビルドし直すので時間はかかる）。写しは同じディレクトリの一時ファイルから rename で置き、写しを置いてから入力とハッシュの記録を置く。`--scratch-path` を渡すと `--show-codecov-path` もその出力先の中の JSON を返し、Package の `.build` には何も書かないことは、2026-11-20 に一時的に置いた Package で確かめた。
 - 手順 7 は、カバレッジを測った入力を `Packages/MinutesKit/.build/minutes-coverage-head` に記録する。未コミットの変更がなければ `commit <HEAD>`、あれば `worktree <ツリーのハッシュ>`（一時のインデックスに作業ツリーを写して `git write-tree` で作る。本来のインデックスは変えない。一覧とモードは `git add -A` で決め、通常のファイルの blob は作業ツリーのバイト列そのもの（`git hash-object -w --no-filters`。`.gitattributes` の clean のフィルタ・改行の変換を通さない）で書き直す（`raw_worktree_blobs`）。測る写しはこのツリーの blob をそのまま書き出すので、識別した内容と測る内容が同じ blob になり、clean のフィルタで作業ツリーと違う内容を測らない。コミットを測る場合は従来どおりコミットの blob を使う。識別子は測る入力の `Packages/` だけでなく作業ツリーの全体を表し、測定の前後でどこかが変われば記録しない。`git add -A` が書いた追跡していないファイル（無視するものは除く）の blob とツリーは、どの参照からも届かないまま手元のオブジェクトの格納庫に残り、`git gc` が `gc.pruneExpire`（既定 2 週間）を過ぎたものを消す。送信はされない）とし、未コミットの測定にコミットの SHA を付けない。測定の前後で入力が変わった場合は記録しない。手順 8 は集計の前に現在の入力と照合し、記録がない・違う入力で測った場合は失敗する（古い記録を集計して合格にしない）。`worktree` の記録はコミットの記録として扱わない旨を表示する。 あわせて、測った結果のカバレッジの JSON の SHA-256 を 2 行目に、測った `Sources` の実体のパスを 3 行目から末尾までに記録し、手順 8 は入力に加えてこの SHA-256 も照合する（手順 7 の後に JSON が書き換えられた場合に、手順 7 の測定として集計しない）。手順 8 は記録の JSON を一時ファイルへ写し、写しの SHA-256 を照合してから**同じ写し**を `coverage-report.py` に渡す（照合の後に記録が書き換えられても、照合していない内容を集計しない）。写しは EXIT の trap で消す。照合に失敗した場合・記録の JSON がない場合は集計せずに失敗する。この照合は、2026-11-20 に一時的に置いた Package で手順 7（`swift test` の部分）と手順 8 を通し、記録の JSON を書き換えると手順 8 が失敗し、消すと「手順 7 を先に実行する」で失敗することを確かめた（Package を作る作業単位 2 で本物の Package でも確かめる）。
 - `coverage-report.py` は、数える対象かを記録したパスで決める（現在のファイルシステムのシンボリックリンクをたどらない）。`swift test` の記録は Package の起点を実体のパスに解決し、起点の中のパスはそのまま書く（2026-11-22 に一時的に置いた Package で、`/tmp` を経由して指定しても `/private/tmp` の起点になり、`Sources` の中のシンボリックリンクのファイルはリンクのパスのまま記録されることを確かめた）。そこで `--sources` だけを実体のパスにし、記録したパスは字面のまま正規化して比べる。手順 8 は `--sources` の代わりに、手順 7 が記録した実体のパスを `--measured-sources` で渡し、現在の場所から求め直さない（測った後に作業ツリーを移しても、測った行を数える）。記録したパスが絶対パスでなければ終了コード 2。
@@ -1016,265 +1016,7 @@ fi
 - 例外の場所（`excluded`）が 1 つのファイルの規則は、末尾を `\z` で固定する（`AppLogger.swift.swift` のような接尾辞の付いた名前を除外しない。SwiftLint は部分一致で照合する）。`excluded` の値は字下げ 6 の並びで書く（同じ行の値は `test-lint-rules.py` が失敗にする）。
 - 正規表現は YAML の単一引用符で書く（バックスラッシュをそのまま書ける）。
 
-<!-- file: .swiftlint.yml -->
-
-```yaml
-# SwiftLint の設定（security-requirements.md §10.1、基本設計 dev-environment.md §7）。
-# 規則を足す・変えるときは tools/lint-fixtures/<規則名>/ の違反例と正常例も同じ作業で直す（BD-DEV-05）。
-# 検査はリポジトリ直下から --config を付けずに実行する（付けると、テストコード用の入れ子の設定が無効になる）。
-
-# 警告もエラーとして扱う（TST-CI-03）
-strict: true
-
-excluded:
-  - .tools
-  - .build
-  - build
-  - DerivedData
-  - tools/lint-fixtures
-
-opt_in_rules:
-  - force_unwrapping
-
-# SEC-INP-03。テストコードでは入れ子の設定（tools/lint-fixtures/_test-code/.swiftlint.yml の写し）で外す
-force_try: error
-force_cast: error
-# 既定では静的な文字列を渡した URL(string:)・UIImage(named:) などの強制アンラップを見逃すので、例外の一覧を空にする
-force_unwrapping:
-  severity: error
-  ignored_literal_argument_functions: []
-
-# match_kinds はコメントと文字列の中の一致を除くために指定する（コードとして現れた場合だけ検出する）
-custom_rules:
-  no_print_logging:
-    name: "print / NSLog / debugPrint の禁止"
-    regex: '\b(print|debugPrint|NSLog)\s*\('
-    match_kinds: &code
-      - identifier
-      - typeidentifier
-      - keyword
-      - attribute.id
-      - attribute.builtin
-      - argument
-      - parameter
-      - number
-    message: "ログはログの型を経由する（SEC-LOG-01）"
-    severity: error
-
-  no_direct_logger:
-    name: "Logger の直接の利用の禁止"
-    # 型の注釈を付けた省略形（let logger: Logger = .init(subsystem:category:)）も生成として検出する
-    regex: '\bos_log\s*\(|\bLogger\s*(?:\.\s*init\s*)?\(|:\s*(?:os\s*\.\s*)?Logger\s*[?!]?\s*=\s*\.\s*init\s*\('
-    excluded:
-      - '.*/Logging/AppLogger\.swift\z'
-    match_kinds: *code
-    message: "Logger はログの型の中だけで使う（BD-ARC-06、SEC-LOG-03）"
-    severity: error
-
-  no_network_api:
-    name: "通信 API の禁止"
-    regex: '\b(URLSession\w*|URLRequest|NSURLConnection|NW(Connection|Listener|Browser|PathMonitor|ProtocolWebSocket)\w*|CFStreamCreatePairWith\w+|CFSocket\w*|getStreamsToHost\w*)\b'
-    match_kinds: *code
-    message: "アプリのコードは通信 API を持たない（SEC-NET-01、BD-ARC-05）"
-    severity: error
-
-  no_network_import:
-    name: "通信フレームワークの import の禁止"
-    regex: '\bimport\s+(\w+\s+)?(Network|CFNetwork)\b'
-    match_kinds: *code
-    message: "Network / CFNetwork を import しない（SEC-NET-01）"
-    severity: error
-
-  # URL を受け取る読み込みの初期化子は、https:// などのリモートの URL も読めるので使わない（通信の経路になる）。
-  # ローカルのファイルは、パスを受け取る API（contentsOfFile:・FileManager.contents(atPath:)・FileHandle）で読む。
-  # append(contentsOf:) などコレクションの操作は対象外にするため、型の名前を付けた呼び出しと、型の注釈つきの .init だけを検出する
-  # NSAttributedString・NSMutableAttributedString は url: の初期化子もリモートの URL を読める（string: などは認める）
-  no_url_content_loading:
-    name: "URL を受け取る読み込みの禁止"
-    regex: '\b(?:NS(?:Mutable)?(?:Data|String|AttributedString|Dictionary|Array)|Data|String|AttributedString|XMLParser|NSXMLParser)\s*(?:\.\s*init\s*)?\(\s*contentsOf\s*:|:\s*(?:Foundation\s*\.\s*)?(?:NS(?:Mutable)?(?:Data|String|AttributedString|Dictionary|Array)|Data|String|AttributedString|XMLParser|NSXMLParser)\s*[?!]?\s*=\s*(?:try\s*[?!]?\s*)?\.\s*init\s*\(\s*contentsOf\s*:|\bNS(?:Mutable)?AttributedString\s*(?:\.\s*init\s*)?\(\s*url\s*:|:\s*(?:Foundation\s*\.\s*)?NS(?:Mutable)?AttributedString\s*[?!]?\s*=\s*(?:try\s*[?!]?\s*)?\.\s*init\s*\(\s*url\s*:'
-    match_kinds: *code
-    message: "URL を受け取る読み込みはリモートの URL も読める。ローカルのファイルはパスを受け取る API で読む（SEC-NET-01）"
-    severity: error
-
-  # 「.」の後に空白を挟むメンバーの呼び出し（store . connect()）は、有界の後読みで除く（ICU は可変長の後読みを持たない）
-  no_bsd_socket:
-    name: "BSD ソケットの禁止"
-    regex: '(?:\bDarwin\s*\.\s*|(?<![.\w])(?<!\.\s{1,16})(?<!func\s))(socket|connect)\s*\('
-    match_kinds: *code
-    message: "ソケットを直接使わない（SEC-NET-01）"
-    severity: error
-
-  no_legacy_speech_recognizer:
-    name: "SFSpeechRecognizer の禁止"
-    regex: '\bSFSpeechRecognizer\b'
-    match_kinds: *code
-    message: "旧来の音声認識は使わない。SpeechAnalyzer を使う（SEC-NET-01、BD-STT-10）"
-    severity: error
-
-  no_private_cloud_model:
-    name: "端末外のモデルの禁止"
-    regex: '\bPrivateCloudComputeLanguageModel\b'
-    match_kinds: *code
-    message: "オンデバイスのモデルだけを使う（SEC-NET-02）"
-    severity: error
-
-  # 条件（where 句など）と本体（コメントと空白だけ）の判定は先読みに置き、一致範囲をキーワードの「catch」に限る。
-  # 一致範囲がキーワードだけになるので、コメントや文字列の中の「catch {}」を検出せず、
-  # 条件に文字列を含む空の catch も見逃さない（一致範囲に文字列の種別が入ると match_kinds で外れるため）。
-  # 条件は複数行にわたってよい。条件の中の文字列リテラル・行コメント・ブロックコメントは読み飛ばす
-  # （中の「{」「{}」を本体の始まりや空の本体と取り違えない）。
-  # ブロックコメントは 1 段の入れ子まで読む（/* 外 /* 内 */ 外 */ を 1 つのコメントとして扱う）。外側を閉じる「*/」の後に
-  # 実行文がある catch を空と見なさない。正規表現では任意の深さの入れ子を数えられないので、2 段以上の入れ子は読み違えうる
-  # 行コメントは条件側・本体側とも行末（CR か LF。CR だけのファイルを含む）まで後戻りせずに読み飛ばす（*+）。コメント内の「{」「}」を本体の始まりや終わりと取り違えない
-  # 条件の中の丸括弧・角括弧の組は 2 段の入れ子まで、中の文字列ごと読み飛ばす（引数のクロージャー「f(where: { … })」の
-  # 「{」「}」を本体と取り違えない。括弧なしの後置クロージャーは Swift が条件の中で認めない）。3 段以上の入れ子は検出しない
-  # 括弧の中のブロックコメント（1 段の入れ子まで）と行コメントは 1 つの単位として読み飛ばす（コメントの中の「)」「"」で
-  # 括弧が早く閉じた・文字列が始まったと取り違えない）
-  # 拡張区切りの文字列（#"…"#・##"…"##・#"""…"""# など。「#」の数は後方参照でそろえる）も 1 つの単位として読み飛ばす。
-  # 文字列を始める「#」は 1 文字として読まない（後戻りで「"」からふつうの文字列と読み直させない）。補間の中の文字列は読まない
-  # ふつうの複数行の文字列（"""…"""）も 1 つの単位として読み飛ばす
-  no_empty_catch:
-    name: "空の catch の禁止"
-    regex: '\bcatch\b(?=(?:[^{"/(\[#]|[(\[](?:[^()\[\]"/#]|/(?![/*])|//[^\r\n]*+|/\*(?:[^*/]|\*(?!/)|/(?!\*)|/\*(?:[^*]|\*(?!/))*\*/)*\*/|(#+)(?:"""[ \t]*\r?\n(?:[^"]|"(?!""\1))*+"""|"(?!""[ \t]*\r?\n)(?:[^"\r\n]|"(?!\1))*+")\1|#(?!#*")|"""[ \t]*\r?\n(?:[^"\\]|\\[\s\S]|"(?!""))*+"""|"(?:[^"\\\n]|\\.)*"|[(\[](?:[^()\[\]"/#]|/(?![/*])|//[^\r\n]*+|/\*(?:[^*/]|\*(?!/)|/(?!\*)|/\*(?:[^*]|\*(?!/))*\*/)*\*/|(#+)(?:"""[ \t]*\r?\n(?:[^"]|"(?!""\2))*+"""|"(?!""[ \t]*\r?\n)(?:[^"\r\n]|"(?!\2))*+")\2|#(?!#*")|"""[ \t]*\r?\n(?:[^"\\]|\\[\s\S]|"(?!""))*+"""|"(?:[^"\\\n]|\\.)*")*[)\]])*[)\]]|/(?![/*])|//[^\r\n]*+|/\*(?:[^*/]|\*(?!/)|/(?!\*)|/\*(?:[^*]|\*(?!/))*\*/)*\*/|(#+)(?:"""[ \t]*\r?\n(?:[^"]|"(?!""\3))*+"""|"(?!""[ \t]*\r?\n)(?:[^"\r\n]|"(?!\3))*+")\3|#(?!#*")|"""[ \t]*\r?\n(?:[^"\\]|\\[\s\S]|"(?!""))*+"""|"(?:[^"\\\n]|\\.)*")*\{\s*(?://[^\r\n]*+\s*|/\*(?:[^*/]|\*(?!/)|/(?!\*)|/\*(?:[^*]|\*(?!/))*\*/)*\*/\s*)*\})'
-    match_kinds: *code
-    message: "エラーを握りつぶさない（SEC-LOG-04）"
-    severity: error
-
-  no_direct_user_defaults:
-    name: "UserDefaults の直接の利用の禁止"
-    regex: '\b(UserDefaults|NSUserDefaults|AppStorage)\b'
-    excluded:
-      - '.*/Settings/SettingsStore\.swift\z'
-    match_kinds: *code
-    message: "UserDefaults は設定の型の中だけで使う（SEC-DAT-07）"
-    severity: error
-
-  # Documents は保存ルートの型の中でも使わない（保存先は Application Support に限る）。例外の場所を持たない
-  # documentsDirectory は API の参照（URL.documentsDirectory・省略形の .documentsDirectory）だけを検出し、同じ名前の局所変数は認める
-  no_documents_directory:
-    name: "Documents ディレクトリの禁止"
-    regex: '\.\s*documentDirectory\b|\.\s*`?documentsDirectory\b'
-    match_kinds: *code
-    message: "保存先は Application Support に限る（SEC-DAT-04）"
-    severity: error
-
-  # temporaryDirectory は API の参照（FileManager.default.temporaryDirectory・URL.temporaryDirectory・省略形の .temporaryDirectory）
-  # だけを検出し、同じ名前の局所変数は認める
-  no_direct_directory_access:
-    name: "一時ディレクトリの直接の指定とディレクトリの直接の作成の禁止"
-    regex: '\bNSTemporaryDirectory\b|\.\s*`?temporaryDirectory\b|\bcreateDirectory\s*\('
-    excluded:
-      - '.*/Storage/StorageRoot\.swift\z'
-      - '.*/TestSupport/TemporaryDirectory\.swift\z'
-    match_kinds: *code
-    message: "ディレクトリは保存ルートの型を経由して作る（SEC-DAT-01・03）"
-    severity: error
-
-  no_direct_pasteboard:
-    name: "UIPasteboard の直接の利用の禁止"
-    regex: '\bUIPasteboard\b'
-    excluded:
-      - '.*/Clipboard/ClipboardWriter\.swift\z'
-    match_kinds: *code
-    message: "コピーはコピーの型を経由する（SEC-PLT-01）"
-    severity: error
-
-  # コピーの型（ClipboardWriter.swift）でも使わない（no_direct_pasteboard と違い、例外の場所を持たない）
-  no_text_selection:
-    name: "textSelection の禁止"
-    regex: '\.\s*textSelection\s*\('
-    match_kinds: *code
-    message: "文字列の選択からの標準のコピーは使わない。コピーはコピーの型を経由する（SEC-PLT-01）"
-    severity: error
-
-  no_share_link:
-    name: "ShareLink の禁止"
-    regex: '\bShareLink\b'
-    match_kinds: *code
-    message: "共有は完了を受け取れる部品で行う（SEC-DAT-06）"
-    severity: error
-
-  no_webkit:
-    name: "WebView の禁止"
-    regex: '\bWKWebView\b|\bimport\s+(\w+\s+)?WebKit\b'
-    match_kinds: *code
-    message: "WebView を使わない（SEC-PLT-05）"
-    severity: error
-
-  # import は、キーワードと名前の間（import と種類・種類と名前の間）のコメント（ブロックコメントは 1 段の入れ子まで、
-  # 行コメントは行末まで）を空白として読み、バッククォートで囲んだ名前（import `AppIntents`）も検出する。
-  # 判定は先読みに置き、一致範囲をキーワードの「import」に限る（一致範囲にコメントが入ると match_kinds で外れるため。no_empty_catch と同じ）
-  no_spotlight_user_activity:
-    name: "Spotlight・NSUserActivity・App Intents の禁止"
-    regex: '\bimport\b(?=(?:\s|/\*(?:[^*/]|\*(?!/)|/(?!\*)|/\*(?:[^*]|\*(?!/))*\*/)*\*/|//[^\r\n]*+)+(?:\w+(?:\s|/\*(?:[^*/]|\*(?!/)|/(?!\*)|/\*(?:[^*]|\*(?!/))*\*/)*\*/|//[^\r\n]*+)+)?`?(?:CoreSpotlight|AppIntents)\b)|\bCSSearchable\w+|\bNSUserActivity\b|\.userActivity\s*\(|\.onContinueUserActivity\s*\('
-    match_kinds: *code
-    message: "Spotlight・Siri にデータを渡さない（SEC-PLT-02）"
-    severity: error
-
-  no_direct_clock:
-    name: "時計の直接の利用の禁止"
-    # Date()・Date.init()・Date(timeIntervalSinceNow:) と、プロパティの .timeIntervalSinceNow（deadline.timeIntervalSinceNow）は
-    # 現在時刻を読む。Date(timeIntervalSince1970:)・deadline.timeIntervalSince(now) などは認める
-    # 型のプロパティの Date.timeIntervalSinceReferenceDate も現在時刻を読む（保存した日時のインスタンスのプロパティ
-    # fixedDate.timeIntervalSinceReferenceDate は認める）
-    # 起動からの時間は ProcessInfo.processInfo.systemUptime の呼び出しで検出する（systemUptime という名前の変数・プロパティは認める）
-    # 型の注釈を付けた省略形（let recordedAt: Date = .now・: Date = .init()）も現在時刻の読み取りとして検出する。
-    # 型の注釈のない .now（clock.now など別の型のもの）と、: Date = .init(timeIntervalSince1970:) は認める
-    regex: '\bDate\s*(?:\.\s*init\s*)?\(\s*(?:\)|timeIntervalSinceNow\s*:)|:\s*(?:Foundation\s*\.\s*)?Date\s*[?!]?\s*=\s*\.\s*(?:now\b|init\s*\(\s*(?:\)|timeIntervalSinceNow\s*:))|\.\s*timeIntervalSinceNow\b|\bDate\s*\.\s*now\b|\bDate\s*\.\s*timeIntervalSinceReferenceDate\b|\bCFAbsoluteTimeGetCurrent\b|\b(ContinuousClock|SuspendingClock)\b|\bDispatchTime\s*\.\s*now\b|\bmach_(absolute|continuous)_time\b|\.\s*processInfo\s*\.\s*systemUptime\b'
-    excluded:
-      - '.*/SystemDependencies/.*\.swift'
-    match_kinds: *code
-    message: "時刻は注入した時計から得る（TST-GEN-01・07）"
-    severity: error
-
-  no_direct_uuid:
-    name: "UUID の直接の生成の禁止"
-    # 型の注釈を付けた省略形（let id: UUID = .init()）も生成として検出する。引数のある .init(uuidString:)・.init(uuid:) は認める
-    regex: '\bUUID\s*\(\s*\)|\bUUID\s*\.\s*init\s*\(\s*\)|:\s*(?:Foundation\s*\.\s*)?UUID\s*[?!]?\s*=\s*\.\s*init\s*\(\s*\)'
-    excluded:
-      - '.*/SystemDependencies/.*\.swift'
-      - '.*/TestSupport/TemporaryDirectory\.swift\z'
-    match_kinds: *code
-    message: "UUID は注入した生成器から得る（TST-GEN-04・07）"
-    severity: error
-
-  # 裸の sleep( はメソッドの宣言（func sleep(）を除く（no_bsd_socket と同じ後読み）
-  # Task.sleep は型引数つきの呼び出し（Task<Never, Never>.sleep）も検出する（型引数は 1 段の入れ子まで読む）
-  # Thread.sleep・Timer.scheduledTimer・Timer.publish も「.」の前後の空白（Thread . sleep）を Swift と同じく許して検出する
-  # Timer の初期化子（Timer(timeInterval:…)・Timer(fire:…)・Timer.init(…)・型の注釈つきの : Timer = .init(…)）も、作った後に
-  # RunLoop に足すと実時間で動くので検出する。名前の一部が Timer の型（ManualTimer(…)・TimerScheduler(…)）は認める
-  no_direct_sleep_timer:
-    name: "待機とタイマーの直接の利用の禁止"
-    regex: '\bTask\s*(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>)?\s*\.\s*sleep\b|\bThread\s*\.\s*sleep\b|(?<![.\w])(?<!\.\s{1,16})(?<!func\s)u?sleep\s*\(|\bDarwin\s*\.\s*u?sleep\s*\(|\bTimer\s*\.\s*(scheduledTimer|publish)\b|\bTimer\s*(?:\.\s*init\s*)?\(|:\s*(?:Foundation\s*\.\s*)?Timer\s*[?!]?\s*=\s*\.\s*init\s*\(|\bmakeTimerSource\b|\.asyncAfter\s*\('
-    excluded:
-      - '.*/SystemDependencies/.*\.swift'
-    match_kinds: *code
-    message: "待機とタイマーは注入した型を経由する。実時間を待つテストは書かない（TST-GEN-01）"
-    severity: error
-
-  # 「.」と名前の間の空白（Int . random(in:)）は Swift と同じく許す
-  # random・randomElement・shuffled・shuffle は、注入した生成器を渡す呼び出し（using: の引数）を認め、既定の生成器を使う
-  # 呼び出しだけを検出する。using: は呼び出しの最上位の引数のラベル（「(」の直後か、最上位の「,」の直後）だけを認める。
-  # 引数の中の括弧（丸括弧・角括弧・波括弧）は 3 段の入れ子まで読み、入れ子の中の using:（辞書のリテラル [using: 1] や
-  # 入れ子の呼び出しの引数）は認めない（それより深い入れ子のある呼び出しは、最上位に using: があっても検出する側に倒れる）
-  # 引数の中のブロックコメントと行コメントは 1 つの単位として読み飛ばす（コメントの中の「(」「)」で括弧の対を取り違えて
-  # 後ろの using: を見落とさず、コメントの中の「using:」を引数と見なさない）。文字列リテラル（1 行の "…"）も 1 つの単位として
-  # 読み飛ばす（文字列の中の「(」「)」で括弧の対を取り違えず、文字列の中の「using:」を引数と見なさない）
-  # ブロックコメントは 1 段の入れ子まで読む（/* 外 /* 内 */ 外 */ を 1 つのコメントとして扱う。no_empty_catch と同じ）
-  # 行コメントは行末（CR か LF。CR だけのファイルを含む）で終わる（no_empty_catch と同じ）
-  # 引数のラベル using と「:」の間のコメント（ブロックコメント・行コメント）は空白として扱う
-  # 拡張区切りの文字列（#"…"#・##"…"##・#"""…"""# など。「#」の数は後方参照でそろえる）も 1 つの単位として読み飛ばす。
-  # 文字列を始める「#」は 1 文字として読まない（後戻りで「"」からふつうの文字列と読み直させない）。補間の中の文字列は読まない
-  # ふつうの複数行の文字列（"""…"""）も 1 つの単位として読み飛ばす
-  no_direct_random:
-    name: "乱数の直接の利用の禁止"
-    regex: '\.\s*(?:random|randomElement|shuffled|shuffle)\s*\((?!(?:\s|/\*(?:[^*/]|\*(?!/)|/(?!\*)|/\*(?:[^*]|\*(?!/))*\*/)*\*/|//[^\r\n]*+)*\busing(?:\s|/\*(?:[^*/]|\*(?!/)|/(?!\*)|/\*(?:[^*]|\*(?!/))*\*/)*\*/|//[^\r\n]*+)*:|(?:/\*(?:[^*/]|\*(?!/)|/(?!\*)|/\*(?:[^*]|\*(?!/))*\*/)*\*/|//[^\r\n]*+|(#+)(?:"""[ \t]*\r?\n(?:[^"]|"(?!""\1))*+"""|"(?!""[ \t]*\r?\n)(?:[^"\r\n]|"(?!\1))*+")\1|#(?!#*")|"""[ \t]*\r?\n(?:[^"\\]|\\[\s\S]|"(?!""))*+"""|"(?:[^"\\\n]|\\.)*"|[^()\[\]{}/"#]|/(?![/*])|[(\[{](?:/\*(?:[^*/]|\*(?!/)|/(?!\*)|/\*(?:[^*]|\*(?!/))*\*/)*\*/|//[^\r\n]*+|(#+)(?:"""[ \t]*\r?\n(?:[^"]|"(?!""\2))*+"""|"(?!""[ \t]*\r?\n)(?:[^"\r\n]|"(?!\2))*+")\2|#(?!#*")|"""[ \t]*\r?\n(?:[^"\\]|\\[\s\S]|"(?!""))*+"""|"(?:[^"\\\n]|\\.)*"|[^()\[\]{}/"#]|/(?![/*])|[(\[{](?:/\*(?:[^*/]|\*(?!/)|/(?!\*)|/\*(?:[^*]|\*(?!/))*\*/)*\*/|//[^\r\n]*+|(#+)(?:"""[ \t]*\r?\n(?:[^"]|"(?!""\3))*+"""|"(?!""[ \t]*\r?\n)(?:[^"\r\n]|"(?!\3))*+")\3|#(?!#*")|"""[ \t]*\r?\n(?:[^"\\]|\\[\s\S]|"(?!""))*+"""|"(?:[^"\\\n]|\\.)*"|[^()\[\]{}/"#]|/(?![/*])|[(\[{](?:/\*(?:[^*/]|\*(?!/)|/(?!\*)|/\*(?:[^*]|\*(?!/))*\*/)*\*/|//[^\r\n]*+|(#+)(?:"""[ \t]*\r?\n(?:[^"]|"(?!""\4))*+"""|"(?!""[ \t]*\r?\n)(?:[^"\r\n]|"(?!\4))*+")\4|#(?!#*")|"""[ \t]*\r?\n(?:[^"\\]|\\[\s\S]|"(?!""))*+"""|"(?:[^"\\\n]|\\.)*"|[^()\[\]{}/"#]|/(?![/*]))*[)\]}])*[)\]}])*[)\]}])*,(?:\s|/\*(?:[^*/]|\*(?!/)|/(?!\*)|/\*(?:[^*]|\*(?!/))*\*/)*\*/|//[^\r\n]*+)*\busing(?:\s|/\*(?:[^*/]|\*(?!/)|/(?!\*)|/\*(?:[^*]|\*(?!/))*\*/)*\*/|//[^\r\n]*+)*:)|\bSystemRandomNumberGenerator\b|\barc4random\w*\b|\bSecRandomCopyBytes\b'
-    excluded:
-      - '.*/SystemDependencies/.*\.swift'
-    match_kinds: *code
-    message: "乱数は注入した型から得る（TST-GEN-07）"
-    severity: error
-```
+全文は分冊 [dev-environment-lint.md](dev-environment-lint.md) §1 にある（本冊の行数の上限のため、2026-12-02 に移した）。
 
 ### 6.3 例外を認める場所
 
@@ -1353,6 +1095,8 @@ disabled_rules:
 --swift-version 6.4
 --language-mode 6
 --exclude .tools,.build,build,DerivedData,tools/lint-fixtures
+# テストの関数名を表示名から書き換えない（日本語の表示名が関数名になり identifier_name に反する。architecture.md §11.2）
+--disable swiftTestingTestCaseNames
 ```
 
 <!-- file: .gitleaks.toml -->
@@ -1581,6 +1325,8 @@ MVP では承認済みの依存は 0 件である（BD-ARC-07）。依存を足�
 
 中核ロジックの Package（BD-ARC-02）。ターゲットの分割は、architecture の詳細設計で確定した（[architecture.md](architecture.md) §2。2026-11-16）。下の内容を一時ディレクトリに置き、Swift 6.4.2 でビルドとテストが通ること、未使用の値の警告がエラーになることを確かめた。
 
+<!-- file: Packages/MinutesKit/Package.swift -->
+
 ```swift
 // swift-tools-version: 6.4
 import PackageDescription
@@ -1599,7 +1345,7 @@ let package = Package(
             targets: [
                 "MinutesDomain", "MinutesApplication", "MinutesStorage",
                 "MinutesAudio", "MinutesTranscription", "MinutesSystem",
-            ]
+            ],
         ),
         .library(name: "MinutesTestSupport", targets: ["MinutesTestSupport"]),
     ],
@@ -1614,30 +1360,30 @@ let package = Package(
         .testTarget(
             name: "MinutesDomainTests",
             dependencies: ["MinutesDomain", "MinutesTestSupport"],
-            swiftSettings: strict
+            swiftSettings: strict,
         ),
         .testTarget(
             name: "MinutesApplicationTests",
             dependencies: ["MinutesApplication", "MinutesTestSupport"],
-            swiftSettings: strict
+            swiftSettings: strict,
         ),
         .testTarget(
             name: "MinutesStorageTests",
             dependencies: ["MinutesStorage", "MinutesTestSupport"],
-            swiftSettings: strict
+            swiftSettings: strict,
         ),
         .testTarget(
             name: "MinutesAudioTests",
             dependencies: ["MinutesAudio", "MinutesTestSupport"],
-            swiftSettings: strict
+            swiftSettings: strict,
         ),
         .testTarget(
             name: "MinutesTranscriptionTests",
             dependencies: ["MinutesTranscription", "MinutesTestSupport"],
-            swiftSettings: strict
+            swiftSettings: strict,
         ),
     ],
-    swiftLanguageModes: [.v6]
+    swiftLanguageModes: [.v6],
 )
 ```
 
@@ -1658,14 +1404,28 @@ let package = Package(
 | `MinutesMobileUITests`（XCUITest） | 作業単位 2 | `MinutesMobileUITests/.swiftlint.yml` |
 | `MinutesMobileWidgets`（Live Activity） | ui の実装時 | — |
 
-- アプリのスキームのテストに、Package の 5 つのテストターゲットも入れ、同じテストをシミュレータでも実行する（BD-DEV-04）。
+- Package の 5 つのテストターゲットは、Mac 上の `swift test` に加えて、Package の中で Package のスキーム（`MinutesKit-Package`。テストを含むのはこのスキームだけ。下の 4 つ目の項目）を使う `xcodebuild test` でシミュレータでも実行する（BD-DEV-04。手順 7）。アプリの共有のスキームから Package のテストターゲットを参照すると、`xcodebuild` が「スキームのメンバーでない」として実行しないことを 2026-12-02 に確かめた（Xcode 27.2。`ReferencedContainer = "container:Packages/MinutesKit"` の参照をテストとビルドの両方の項目に入れても同じ）ので、アプリのスキームには入れない。
+- アプリのスキームは共有のスキーム（`MinutesMobile.xcodeproj/xcshareddata/xcschemes/MinutesMobile.xcscheme`）として置く。自動生成のスキームはテストの項目を持たず、`xcodebuild test` が「テストの動作が構成されていない」で失敗するため（2026-12-02 に確認）。テストの項目は `MinutesMobileTests` と `MinutesMobileUITests` で、ターゲットは `project.xcproj` の `id` で参照する。
+- テストが 0 件のターゲット（アプリ側の 2 つ。最初のテストは ui の実装で書く）でも `xcodebuild test` は終了コード 0 で終わることを 2026-12-02 に確かめた。
+- Package の中のスキームは、製品が 2 つ（`MinutesKit`・`MinutesTestSupport`）あるので製品ごとのスキームと `MinutesKit-Package` ができ、テストを含むのは `MinutesKit-Package` だけである（製品名のスキームでは「テストの動作が構成されていない」で失敗する。2026-12-02 に確認）。
+- JSON 形式の `project.xcproj` での書き方（2026-12-02 に Xcode 27.2 で、読み込みのエラー文をたどって確かめた。公開された仕様は見つからなかった）:
+
+  | 項目 | 書き方 |
+  | --- | --- |
+  | ローカルの Package | 最上位の `"packages": [{ "kind": "local", "path": "Packages/MinutesKit" }]` |
+  | アプリへの製品のリンク | ターゲットの `"package-product-members": [{ "build-phase": { "build-phase": "frameworks" }, "package": "MinutesKit", "product-name": "MinutesKit" }]`（`package` はパスではなく Package の名前） |
+  | 単体テストのターゲット | `"product-type": "bundle.unit-test"`、`"test-host-target": "MinutesMobile"` に加えて `"dependencies": [{ "target": "MinutesMobile" }]`（ないとアプリより先にリンクして失敗する）。ビルド設定に `TEST_HOST`・`BUNDLE_LOADER` |
+  | UI テストのターゲット | `"product-type": "bundle.ui-testing"`、`"dependencies": [{ "target": "MinutesMobile" }]`、ビルド設定に `TEST_TARGET_NAME` |
+  | ソースの置き場所・製品 | `files` に同期フォルダ（`"kind": "folder"`・`target-membership`）、`Products` に `.xctest`（`wrapper.cfbundle`） |
+
+- テストターゲットのビルド設定も、すべてのターゲットに求める設定（§8.2 の `REQUIRED_ALL_TARGETS`）を満たすように書く。
 - テストは並列で実行する。順序と共有の状態に依存したテストを早く見つけるためである（基本設計 §4）。
 
 ---
 
 ## 12. プロジェクト設定の変更（作業単位 2 で実施）
 
-満たす要件: NFR-MNT-01、SEC-NET-05、SEC-DAT-04、SEC-PRV-01 ／ 制約: CON-01〜04・09 ／ 決定: BD-DEV-06
+満たす要件: NFR-MNT-01、FR-REC-05、NFR-PWR-03、SEC-NET-05、SEC-DAT-04、SEC-PRV-01 ／ 制約: CON-01〜04・09 ／ 決定: BD-DEV-06
 
 設定の名前と値は、Xcode 27.2 の定義ファイル（`Swift.xcspec` など）で確かめた。
 
@@ -1680,6 +1440,7 @@ let package = Package(
 | `INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone` | 縦と横 | `UIInterfaceOrientationPortrait` | BD-UI-10 |
 | `INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad` | 全方向 | 削除 | BD-UI-10 |
 | `INFOPLIST_KEY_NSMicrophoneUsageDescription` | なし | 基本設計 §3.2 の文言 | SEC-PRV-01 |
+| `INFOPLIST_FILE` | なし | `Config/MinutesMobile-Info.plist`（§12.2） | FR-REC-05、NFR-PWR-03 |
 | `PRODUCT_BUNDLE_IDENTIFIER` | 仮の値 | オーナーが決めた値 | CON-09、BD-DEV-06 |
 
 - `SWIFT_DEFAULT_ACTOR_ISOLATION`（`MainActor`）と `SWIFT_APPROACHABLE_CONCURRENCY` はそのままにする（基本設計 §3.1）。
@@ -1696,13 +1457,37 @@ let package = Package(
 | `BGTaskSchedulerPermittedIdentifiers` | `$(PRODUCT_BUNDLE_IDENTIFIER).transcription.*`（[transcription.md](transcription.md) §9 で確定） | NFR-PWR-03 |
 | `NSSupportsLiveActivities` | 真（Live Activity のターゲットを足すときに設定する。[ui.md](ui.md) §8） | NFR-UX-03 |
 
+- **置き場所は `Config/MinutesMobile-Info.plist`**（2026-12-02 に作成）。`MinutesMobile/` は同期フォルダ（`project.xcproj` の `"kind": "folder"`）で、中のファイルはリソースとしても取り込まれ、ビルドが作る Info.plist と衝突しうる。例外の指定で避けずに、フォルダの外に置いて `INFOPLIST_FILE` で参照する（相対パスは `.xcodeproj` のあるディレクトリから。§8.1 の検査もこの形で解決する）。
+- `GENERATE_INFOPLIST_FILE` は `YES` のままにする。ビルドは `INFOPLIST_KEY_…` の値とこのファイルを合わせて 1 つの Info.plist を作る。2026-12-02 に `xcodebuild`（iOS Simulator・Debug）の成果物の Info.plist を `plutil -p` で読み、`UIBackgroundModes`（`audio`・`processing`）・`BGTaskSchedulerPermittedIdentifiers`（Bundle Identifier を展開した値）と、ビルド設定の `NSMicrophoneUsageDescription`・縦の向きが両方入ること、バンドルに Info.plist が 1 つだけであることを確かめた。
+- 設定の検査（手順 4）は使ってよい値だけを確かめ、`audio` の有無は確かめない。値を変えたら、同じ手順で成果物の Info.plist を確かめる。
+
+<!-- file: Config/MinutesMobile-Info.plist -->
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>audio</string>
+        <string>processing</string>
+    </array>
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>$(PRODUCT_BUNDLE_IDENTIFIER).transcription.*</string>
+    </array>
+</dict>
+</plist>
+```
+
 ### 12.3 変更の後に通るようになる検査
 
 | 手順 | 条件 |
 | --- | --- |
 | 1 | `ContentView.swift` の import を並べ替える（作業単位 2 の最初に `.tools/bin/swiftformat .` で整形して解消する。§7） |
 | 4 | §12.1 の変更（Bundle Identifier を除く）と、§14.1 のプライバシーマニフェストの作成 |
-| 7〜9 | §11 の Package とテストターゲット（手順 8 のカバレッジの集計も Package がないと失敗する） |
+| 7〜9 | §11 の Package とテストターゲット。**手順 8 は、Package に数える行がなければ失敗する**（`coverage-report.py` は数える行が 0 なら読めないものとして終了コード 2。空の Package を合格にしない）。そこで、作業単位 2 で [architecture.md](architecture.md) §13.1 の 1 番目（会議 ID の検証、TST-SEC-06）まで実装する（オーナーの決定。2026-12-02）。ほかのターゲットはコメントだけのファイルで置き、設計にない型を先に作らない |
 
 すべて通ったら、`scripts/setup.sh --hooks` でフックを有効にする（§5）。
 
@@ -1745,6 +1530,8 @@ UI テストは、録音・音声認識・空き容量・保存ルートを差�
 | ファイルの日時（`NSPrivacyAccessedAPICategoryFileTimestamp`） | `C617.1` | アプリのコンテナ内のファイルの日時・大きさなどのメタデータを読む | 自分のファイルの確認 |
 | ディスクの空き容量（`NSPrivacyAccessedAPICategoryDiskSpace`） | `E174.1` | 書き込めるだけの空きがあるかを確かめる。空き容量に応じた動作が利用者に見える | 空き容量の 3 段階の縮退 |
 | `UserDefaults`（`NSPrivacyAccessedAPICategoryUserDefaults`） | `CA92.1` | アプリ自身だけが読み書きする情報 | アプリの設定 |
+
+<!-- file: MinutesMobile/PrivacyInfo.xcprivacy -->
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -1891,14 +1678,14 @@ UI テストは、録音・音声認識・空き容量・保存ルートを差�
 
 | 要件 | 検査・試験 | 実行する場所 | 状態 |
 | --- | --- | --- | --- |
-| TST-CI-01 | `check.sh` 手順 4（言語モードと警告の設定）・手順 6（ビルド） | プッシュ前 | 手順 6 は通過。手順 4 は作業単位 2 の後 |
-| TST-CI-02 | `check.sh` 手順 7 | プッシュ前 | 作業単位 2 の後 |
-| TST-CI-03 | `check.sh` 手順 1・2、`test-lint-rules.py` | コミット前・プッシュ前 | 手順 2 は通過。手順 1 は作業単位 2 の後 |
+| TST-CI-01 | `check.sh` 手順 4（言語モードと警告の設定）・手順 6（ビルド） | プッシュ前 | 通過（手順 4 は 2026-12-01。作業単位 2 の §12.1 の変更で `SWIFT_VERSION = 6.0` と警告をエラー扱いにした。手順 6 は §4.1） |
+| TST-CI-02 | `check.sh` 手順 7 | プッシュ前 | 通過（2026-12-12。作業ツリーでの実行。Package のテスト 17 件。アプリ側のテストは 0 件）。専用の作業ツリー（`--require-clean`・プッシュ前のフック）での確認は未確認（§20 の「断定しない事項」） |
+| TST-CI-03 | `check.sh` 手順 1・2、`test-lint-rules.py` | コミット前・プッシュ前 | 通過（手順 1 は 2026-12-01。テンプレートの `ContentView.swift` の import の並び順を直した。手順 2 は §4.1） |
 | TST-CI-04 | `check.sh` 手順 3、`test-checks.py gitleaks` | コミット前・プッシュ前 | 通過 |
 | TST-CI-05 | `check.sh` 手順 5、`test-checks.py dependencies` | プッシュ前 | 通過 |
-| TST-CI-06、TST-SEC-03 | `check.sh` 手順 4、`test-checks.py settings` | プッシュ前 | 作業単位 2 の後（自己試験は通過） |
+| TST-CI-06、TST-SEC-03 | `check.sh` 手順 4、`test-checks.py settings` | プッシュ前 | 通過（2026-12-01。違反 8 件を §12.1 の変更と §14.1 のマニフェストの作成で解消した。Bundle Identifier の警告は残る。自己試験も通過） |
 | TST-CI-07 | `check.sh` 手順 8、`coverage-report.py`、`test-checks.py coverage` | プッシュ前 | Package の集計は確認済み。アプリ側は未実装 |
-| TST-CI-08 | `check.sh` 手順 9 | PR の作成前 | 作業単位 2 の後 |
+| TST-CI-08 | `check.sh` 手順 9 | PR の作成前 | 手順は通過（2026-12-02。作業ツリーでの実行）。UI テストは 0 件で、まだ何も確かめていない（最初の UI テストは ui の実装で書く）。専用の作業ツリーでの確認は未確認（§20 の「断定しない事項」） |
 | SEC-SUP-01 | `check.sh` 手順 0、`test-checks.py versions` | プッシュ前 | 通過 |
 | SEC-SUP-02 | `check.sh` 手順 5 | プッシュ前 | 通過 |
 | SEC-SUP-03 | `check.sh` 手順 3 | コミット前・プッシュ前 | 通過 |
@@ -1908,7 +1695,7 @@ UI テストは、録音・音声認識・空き容量・保存ルートを差�
 | SEC-LOG-01 | 規則 `no_print_logging`・`no_direct_logger` | コミット前・プッシュ前 | 通過 |
 | SEC-PRV-03 | `check-project-settings.py` のマニフェストの規則（§8.2）、`PrivacyInfo.xcprivacy`（§14.1） | プッシュ前 | 自己試験は通過。実物は作業単位 2 で作成 |
 | NFR-MNT-04 | `check.sh` 手順 10、`test-checks.py docs` | コミット前・プッシュ前 | 通過 |
-| NFR-MNT-01 | `check.sh` 手順 4・6、`Package.swift` の言語モード | プッシュ前 | 作業単位 2 の後 |
+| NFR-MNT-01 | `check.sh` 手順 4・6・7、`Package.swift` の言語モード | プッシュ前 | 通過（2026-12-12。手順 4 はアプリの言語モードと警告の設定、手順 6・7 は `Package.swift` の言語モード（`swiftLanguageModes: [.v6]`）と警告の設定（`.treatAllWarnings(as: .error)`）でのビルドと Package のテスト 17 件） |
 | NFR-MNT-03 | `check.sh` 手順 5（依存 0 件） | プッシュ前 | 通過 |
 
 ---
@@ -1937,7 +1724,8 @@ UI テストは、録音・音声認識・空き容量・保存ルートを差�
 
 | 事項 | 状態 | 確かめる時期・方法 |
 | --- | --- | --- |
-| 手順 7 のシミュレータでのテスト、手順 9、アプリ側のカバレッジ | テストターゲットがないので実行していない。コマンドは書いたが、通ることは確かめていない | 作業単位 2 |
+| 手順 7 のシミュレータでのテスト、手順 9、アプリ側のカバレッジ | 手順 7・9 は通ることを確かめた（2026-12-02。作業ツリーでの実行。専用の作業ツリー（`--require-clean`・プッシュ前のフック）では、最初のコミットの後に確かめる）。アプリ側のカバレッジは、アプリのテストが 0 件なので集計していない（§4.4） | 専用の作業ツリー: 作業単位 2 のコミットの後。アプリ側のカバレッジ: ui の実装 |
+| JSON 形式の `project.xcproj` でのテストターゲット・ローカル Package・製品のリンクの書き方（§11.2） | 公開された仕様は見つからず、Xcode 27.2 の読み込みのエラー文をたどって決めた。ビルド・テストが通ることは確かめた | Xcode を上げるたびに、`xcodebuild -list` と手順 6・7・9 で確かめる |
 | Intel の Mac での開発ツールの導入 | 行と SHA-256 は記録したが、実行していない | Intel の Mac を使うことになったとき |
 | `Package.resolved` の形式と、`project.xcproj` でのパッケージの参照の書き方 | 依存が 0 件で実物がない。一般に知られた形式で検査を書いた。形式が違えば「読めない」で失敗する。`project.xcproj` の要求条件は書き方が分からないので、承認済みの依存があれば判定できないとして失敗させている | 最初の依存を足すとき（MVP では足さない） |
 | 例外を認める場所のパス、起動の引数の名前 | 確定した（変更なし。2026-11-16） | [architecture.md](architecture.md) §2.4・§10.2 |

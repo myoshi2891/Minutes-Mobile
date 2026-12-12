@@ -2,3 +2,5 @@
 --swift-version 6.4
 --language-mode 6
 --exclude .tools,.build,build,DerivedData,tools/lint-fixtures
+# テストの関数名を表示名から書き換えない（日本語の表示名が関数名になり identifier_name に反する。architecture.md §11.2）
+--disable swiftTestingTestCaseNames

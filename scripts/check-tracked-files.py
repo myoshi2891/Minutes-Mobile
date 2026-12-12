@@ -185,7 +185,9 @@ def is_regular_file(path: Path) -> bool:
 def require_top_level(root: Path) -> None:
     """root がリポジトリの起点（git rev-parse --show-toplevel）であること。下位のディレクトリでは ls-files がその下だけを返し、
     残りを検査しないまま合格にしうるので拒否する。"""
-    output = git(root, "rev-parse", "--show-toplevel").decode("utf-8", "surrogateescape").strip()
+    # git が足す末尾の改行 1 つだけを除く（strip は名前の末尾の空白まで消し、別のディレクトリを指しうる）
+    output = git(root, "rev-parse", "--show-toplevel").decode("utf-8", "surrogateescape")
+    output = output[:-1] if output.endswith("\n") else output
     if not output:
         raise Unreadable(f"{root}: リポジトリの起点を取得できない")
     try:

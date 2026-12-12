@@ -5,7 +5,7 @@
 | 版 | 1.0（初版） |
 | 作成日 | 2026-11-21 |
 | 満たす要件 ID | TST-CI-01〜08、SEC-SUP-01 |
-| 位置づけ | [dev-environment.md](dev-environment.md) の分冊。本文が 2,000 行の上限（[../README.md](../README.md) §3）を超えないよう、長いスクリプトの全文のコード片だけを置く。設計の説明・セキュリティ・テスト観点・申し送りの解決は本冊にある |
+| 位置づけ | [dev-environment.md](dev-environment.md) の分冊。本文が 2,000 行の上限（[../README.md](../README.md) §2）を超えないよう、長いスクリプトの全文のコード片だけを置く。設計の説明・セキュリティ・テスト観点・申し送りの解決は本冊にある |
 
 `scripts/verify-docs.py` は、対応する基本設計の名前に `-<名前>` を付けた文書（本書）を分冊として扱い、各節の冒頭の「満たす要件:」とコード片の照合だけを求める（[dev-environment.md](dev-environment.md) §10）。コード片は `scripts/verify-docs.py --update-snippets` で実ファイルから書き直す。
 
@@ -539,6 +539,7 @@ TOOLS="$ROOT/.tools/bin"
 PROJECT="MinutesMobile.xcodeproj"
 SCHEME="MinutesMobile"
 PACKAGE="Packages/MinutesKit"
+PACKAGE_SCHEME="MinutesKit-Package"
 UI_TESTS="MinutesMobileUITests"
 MINIMUM_OS=27.2
 PACKAGE_COVERAGE_TARGET=90
@@ -1510,6 +1511,9 @@ step_7() {
   destination=$(test_destination)
   xcodebuild -quiet -project "$PROJECT" -scheme "$SCHEME" -destination "$destination" \
     -skip-testing:"$UI_TESTS" test
+  # Package のテストをシミュレータでも実行する（BD-DEV-04）。アプリの共有のスキームからは Package のテストターゲットを
+  # 参照できない（dev-environment.md §11.2）ので、Package の中で Package のスキームを使う
+  (cd "$PACKAGE" && xcodebuild -quiet -scheme "$PACKAGE_SCHEME" -destination "$destination" test)
 }
 
 step_8() {
@@ -1551,7 +1555,7 @@ step_8() {
   # 手順 7 が測ったのは固定した入力の写しなので、測ったときの写しの Sources の行を数える（現在の場所から求め直さない）
   scripts/coverage-report.py "$COVERAGE_COPY" --measured-sources "$recorded_sources" --target "$PACKAGE_COVERAGE_TARGET"
   release_coverage_lock
-  echo "警告: アプリ側（全体 70%）の集計は、アプリのテストターゲットを追加する作業で実装する（TST-CI-07）"
+  echo "警告: アプリ側（全体 70%）の集計は、アプリの最初のテストを書く作業（ui の実装）で実装する（TST-CI-07）"
 }
 
 step_9() {

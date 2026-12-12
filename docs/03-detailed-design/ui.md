@@ -104,11 +104,11 @@
 
 | ページ | 見出し | 本文 |
 | --- | --- | --- |
-| 1 | この iPhone の中だけで処理します | 録音と文字起こしは、この iPhone の中だけで行います。録音や文字起こしを外部へ送信しません。 |
+| 1 | この iPhone の中だけで処理します | 録音と文字起こしは、この iPhone の中だけで行います。録音や文字起こしを外部へ送信しません。このアプリが録音と文字起こしを保存するのは、この iPhone の中だけです（ご自身で書き出したコピーを除きます）。 |
 | 2 | それでも残るリスク | iPhone の紛失・盗難に備えて、パスコードを設定してください。書き出したファイルは、このアプリの保護の外に出ます。保存先と共有先はご自身で管理してください。 |
 | 3 | 録音の前に同意を得てください | 国や地域によっては、参加者全員の同意が必要です。録音を始めるたびに、同意を得たかを確認します。 |
 | 4 | 録音はバックアップに含まれません | 録音は iPhone のバックアップに含まれません。**バックアップから iPhone を復元しても、録音は戻りません。** **アプリを削除すると、録音はすべて消えます。** アプリの署名の期限が切れた後にアプリを削除して入れ直した場合も、録音は戻りません。残したい録音は「書き出し」で保存してください。 |
-| 5 | 録音の中断をお知らせします | 着信などで録音が中断したとき、通知でお知らせします。通知を許可しなくても録音できます。 |
+| 5 | 録音の中断をお知らせします | 着信などで録音が中断したとき、通知でお知らせします。通知を許可しなくても録音できます。ただし、通知を許可しないと、アプリが背面にある間に録音が止まっても、アプリを開くまで気づけないことがあります。 |
 
 - 5 ページ目の「はじめる」で、通知の権限を要求する（[recording.md](recording.md) §7）。結果によらず、`SettingsStoring.markOnboardingCompleted()` を呼んで一覧へ進む。
 - P2 で手動ノートを提供するときに、4 ページ目へ「手動ノートもアプリの削除で消える。残すには Markdown の書き出しが必要」を足す（FR-CNS-03）。
@@ -121,8 +121,9 @@
 | 2 | 問い | 「この会議の参加者に、録音の同意を得ましたか」 |
 | 3 | タイトルの入力欄（任意） | プレースホルダは既定名（開始日時から作る。例「2026/11/16 14:30 の会議」）。入力は `MeetingTitle.sanitized` で検証する（§7.4） |
 | 4 | 空き容量の表示 | 段階 1 なら「あと約 N 分録音できます」。段階 2 なら「空き容量がほとんどありません。録音を始めても、約 N 分で保存できなくなります。先に不要なデータを削除することをおすすめします」と、「空き容量が少ないまま録音する」のスイッチ（オンにしないと開始できない）。**問題 `storage_critical` の 3 点は使わない**（その「録音は無事か」は録音中の文で、開始の前には当てはまらない。§6） |
-| 5 | 主ボタン | 「同意を得たので録音を始める」 |
-| 6 | 副ボタン | 「やめる」 |
+| 5 | 通知の警告 | 通知が許可されていない（`InterruptionNoticeScheduling.isAuthorized()` が `false`。[recording.md](recording.md) §7）ときだけ、「通知が許可されていません。アプリが背面にある間に録音が中断しても、お知らせできません」と「設定を開く」（設定アプリの本アプリの画面を開く）。**開始は妨げない**（主ボタンはこの表示によらず押せる。通知を許可しなくても録音できる。§4.1 の 5 ページ目）。`ConsentStore` は権限の有無を、画面を出したときと、画面を出したままアプリが前面に戻ったとき（「設定を開く」から設定アプリで許可して戻った場合を含む）に読み直す。値を保存しない。許可されていれば警告を消す |
+| 6 | 主ボタン | 「同意を得たので録音を始める」 |
+| 7 | 副ボタン | 「やめる」 |
 
 - 主ボタンを押したときにだけ、`ConsentStore` が `ConsentConfirmation.confirmedByUser(clock:)` を呼ぶ（**呼び出しはこの 1 か所だけ**。[recording.md](recording.md) §2）。得た値・タイトル・段階 2 の承知を `RecordingService.start` に渡す。
 - 確認を省略する設定・「次回から表示しない」は作らない（FR-CNS-01）。
@@ -314,7 +315,7 @@ public protocol SummaryModelAvailabilityProviding: Sendable {
 | `RootStore` | 起動・SC-10・SC-11 | 起動の段（復旧中・準備完了・保護データ待ち）、復旧の結果、録音中か | `RecoveryService` |
 | `OnboardingStore` | SC-01 | ページの番号 | `SettingsStoring` |
 | `MeetingListStore` | SC-02 | 会議の行（ID・タイトル・開始日時・長さ・`MeetingListStatus`・印）の配列 | `MeetingRecordStoring`（[storage.md](storage.md) §4.3） |
-| `ConsentStore` | SC-03・SC-09 | タイトルの入力、空き容量の段階、開始の進行中か、問題 | `RecordingService` |
+| `ConsentStore` | SC-03・SC-09 | タイトルの入力、空き容量の段階、通知の権限の有無、開始の進行中か、問題 | `RecordingService`、`InterruptionNoticeScheduling`（権限の有無を読むだけ。[recording.md](recording.md) §3.1） |
 | `RecordingStore` | SC-04 | `RecordingSnapshot`、問題の配列、残りの分数 | `RecordingService` |
 | `MeetingDetailStore` | SC-05 | 会議の状態、待っている理由、版の内容（表示用に並べた行の配列）、進み具合、再生の位置 | `TranscriptionService`、再生 |
 | `FinalizationStore` | SC-06 | 確認の進み具合、理由の配列、失われる範囲 | `FinalizationService` |
@@ -475,16 +476,17 @@ public struct ProblemPresentation: Equatable, Sendable {
         case .microphoneDenied, .recordingStartFailed, .audioDropped, .storageLow, .finalizationBlocked: .warning
         case .unreadableMeeting, .partFilesQuarantined, .transcriptionSegmentFailed, .mergeFailed: .warning
         case .transcriptVersionRejected, .exportInsufficientSpace, .exportIntegrityWarning: .warning
+        case .exportChangedDuringExport: .warning
         case .exportFailed, .deletionIncomplete, .engineUnavailable, .databaseRebuiltDamaged: .warning
         case .alreadyRecording, .recoveredAfterTermination, .databaseRebuilt, .transcriptionDeferred: .notice
-        case .exportAudioMissing: .warning
+        case .exportAudioMissing, .exportAudioPositionUnknown: .warning
         case .exportUnavailable, .notificationsDenied: .notice
         }
     }
 }
 ```
 
-- 問題は、種類（`ProblemKind`。29 種。[architecture.md](architecture.md) §8.2）と、差し込む数（あれば）だけで表す。**文字列を差し込めない**ので、エラーの説明文・パス・本文が画面に出る経路がない。
+- 問題は、種類（`ProblemKind`。31 種。[architecture.md](architecture.md) §8.2）と、差し込む数（あれば）だけで表す。**文字列を差し込めない**ので、エラーの説明文・パス・本文が画面に出る経路がない。
 - 3 点の文言は、種類ごとに String Catalog に 1 組だけ置く（鍵は `problem.{種類}.what`・`.safety`・`.action`）。画面ごとに文を組み立てない。
 - 重大度は 3 段階で、色・アイコン・文字（「お知らせ」「警告」「重要」）の 3 つで示す。録音が止まっている・失われうる状態（6 種）は最上位にする。
 - `severity(of:)` は `default` を書かない。問題の種類を足すと、重大度を決めるまでビルドが通らない。String Catalog に 3 つの鍵が揃っていることは、単体テストで確かめる（§11.1）。
@@ -511,19 +513,22 @@ public struct ProblemPresentation: Equatable, Sendable {
 | `database_rebuilt` | お知らせ | 会議の一覧を作り直しました | 録音のファイルから一覧を復元しました。保存時と内容が一致しない録音は見つかりませんでした。欠けている部分がある会議は、会議を開くと示されます | 操作は不要です。文字起こしの途中だった会議は、会議を開いて「文字起こしを再開する」を押してください |
 | `database_rebuilt_damaged` | 警告 | 会議の一覧を作り直しました | 作り直しで、保存時と内容が一致しない録音、確かめられない録音、復元できなかった書きかけの録音（合わせて N 件）が見つかりました。残りの録音は無事です | 会議を開いて、使えない部分を確かめてください。文字起こしの途中だった会議は、「文字起こしを再開する」を押してください |
 | `engine_unavailable` | 警告 | いま、文字起こしを使えません | 文字起こしを使えなくても、録音は変わりません。録音と書き出しは使えます | 「設定」で対応状況を確かめてください |
-| `transcription_deferred` | お知らせ | 文字起こしを一時的に見合わせています | 録音は無事です | 条件が戻ると自動で再開します。すぐに実行することもできます |
+| `transcription_deferred` | お知らせ | 文字起こしを一時的に見合わせています | 文字起こしを見合わせても、録音は変わりません | 条件が戻ると自動で再開します。すぐに実行することもできます |
 | `transcription_segment_failed` | 警告 | 一部の区間（N か所）を文字起こしできませんでした | 文字起こしに失敗しても、録音は変わりません。ほかの区間の文字起こしは表示しています | その区間の「再試行」を押してください |
 | `merge_failed` | 警告 | 文字起こしの結果をまとめられませんでした | 文字起こしの結果をまとめられなくても、録音は変わりません。以前の文字起こしがあれば、それを表示しています | 「再試行」を押してください |
 | `transcript_version_rejected` | 警告 | この文字起こしは、保存時と内容が一致しないため表示できません | 文字起こしが使えなくても、録音は変わりません | 「再文字起こし」で作り直してください |
 | `export_insufficient_space` | 警告 | 書き出しに必要な空き容量が足りません | 書き出しを始めていないので、アプリの中の録音は変わっていません | 不要なデータを削除してから、もう一度お試しください |
-| `export_integrity_warning` | 警告 | 録音の一部（N 件）が、保存時と内容が一致しません | 一致しない部分は、内容が変わっている可能性があります。残りは無事です | このまま書き出すか、やめるかを選んでください |
-| `export_unavailable` | お知らせ | いまは書き出せません | 録音は無事です | 録音の停止と確定の後に、もう一度お試しください |
-| `export_audio_missing` | 警告 | 連結した録音を作れません | 録音の一部に、長さの分からない欠落があります。その部分の音声は失われています | 「録音一式（ZIP）」で書き出してください。欠落の範囲は目録で確かめられます |
+| `export_integrity_warning` | 警告 | 録音の一部（N 件）が、保存時と内容が一致しません | 一致しない部分は、内容が変わっている可能性があります。保存時と一致することを確かめた部分は、確かめた時点では保存時の内容と一致していました | このまま書き出すか、やめるかを選んでください |
+| `export_changed_during_export` | 警告 | 書き出しの途中で、録音の一部（N 件）の内容が変わりました | 書き出したファイルに入れた録音の一部は、最初に読んで確かめたときと内容が違っていました。書き出したファイルには書き出すときに読んだ内容が入り、目録に印を付けています | このまま共有するか、やめるかを選んでください |
+| `export_unavailable` | お知らせ | いまは書き出せません | 書き出しを始めていないので、アプリの中の録音は変わっていません | 録音の停止と確定の後に、もう一度お試しください |
+| `export_audio_missing` | 警告 | 連結した録音を作れません | 録音に長さの分からない欠落があるため、つなげられません。欠落した部分の音声は失われている可能性があります | 「録音一式（ZIP）」で書き出してください。欠落は目録で確かめられます |
+| `export_audio_position_unknown` | 警告 | 連結した録音を作れません | 録音の一部に、会議の中のどの位置か分からないものがあるため、つなげられません。書き出しは、アプリの中の録音を変えていません。位置の分からない録音は、ファイルが残っていて壊れていなければ、録音一式に入れられます（確かめられない録音は含めると選んだ場合、内容が一致しない録音は続けると選んだ場合）。ファイルが失われたもの・壊れているもの・確かめられない録音で含めないと選んだものは、録音一式の目録に欠落として載ります | 「録音一式（ZIP）」で書き出してください。位置の分からない録音は目録で確かめられます |
 | `export_failed` | 警告 | 書き出せませんでした | アプリの中の録音と文字起こしは、書き出しの前から変わっていません | もう一度お試しください |
 | `deletion_incomplete` | 警告 | 削除を最後まで完了できませんでした | ほかの会議の録音は無事です。この会議は一覧から消えています | 次にアプリを開いたときに、残りを自動で削除します |
 | `notifications_denied` | お知らせ | 通知が許可されていません | 録音に影響はありません | 録音の中断を通知で知りたい場合は、「設定」アプリで通知を許可してください |
 
 - `storage_critical` は録音中に出す。録音の開始の前（同意確認の画面の段階 2）には、この 3 点を使わず §4.2 の文を使う（開始の前には、守る録音も保存できなくなる新しい音声もないため）。「録音は続いています」とは書かない（中断中に `recording_interrupted` と並んで出ることがあるため）。
+- 連結した録音で、位置の分からない録音と長さの分からない欠落が同時にある場合（`ExportFailure.unknownChunkPosition` の `alsoUnknownLengthLoss` が真）は、`export_audio_position_unknown` と `export_audio_missing` を並べて出す（どちらも警告。欠落した部分の音声が失われている可能性があることを、位置の分からない録音の案内で隠さない。失われたとは言い切らない。[export.md](export.md) §3.1 の手順 6）。欠落がなければ `export_audio_position_unknown` だけを出す。
 
 ---
 
@@ -926,7 +931,7 @@ nonisolated final class UpdateChain: Sendable {
 | NS-U-04 | `LockScreenContent`・`RecordingActivityAttributes`・`ProblemPresentation` に、文字列の欄を足さない | レビュー。単体（値の型をたどって、文字列がないこと） |
 | NS-U-05 | 画面に出す文に、エラーの説明文（`localizedDescription`）・パス・`String(describing:)` の結果を使わない。文は String Catalog の鍵から作る | レビュー |
 | NS-U-06 | アクセシビリティの読み上げ用の文（`accessibilityLabel`）にも、同じ決まりを適用する。ロック画面の表示の読み上げに、タイトルを入れない | レビュー |
-| NS-U-07 | 同意確認の省略・キーボードの解除・コピーの制限の解除の設定を足さない | レビュー。UI テスト（設定に項目がないこと） |
+| NS-U-07 | 同意確認の省略・キーボードの解除・コピーの制限の解除の設定を足さない | レビュー。UI テスト（設定に項目がないこと。§11.1 の 13・22） |
 | NS-U-08 | `UserDefaults` に保存するのは、2 つの真偽値だけにする。タイトル・会議 ID・日時を保存しない | 静的解析（`no_direct_user_defaults`）、レビュー |
 | NS-U-09 | 画面のタイマー（`Timer`・`TimelineView` の周期）で、録音の時間を数えない | 静的解析（`no_direct_sleep_timer`）、単体（時計を進めても表示が変わらない） |
 | NS-U-10 | ウィジェット拡張に、会議のデータを読むコードを置かない（拡張が受け取るのは `ContentState` だけ） | レビュー |
@@ -936,13 +941,13 @@ nonisolated final class UpdateChain: Sendable {
 
 ## 11. テスト観点
 
-満たす要件: FR-CNS-01、FR-FIN-02、NFR-UX-01・04、TST-INT-06、TST-SEC-08〜10、TST-DEV-12、TST-GEN-05、TST-CI-08
+満たす要件: FR-CNS-01、FR-FIN-02、NFR-UX-01・04、TST-INT-06、TST-SEC-08〜10、TST-DEV-12・13、TST-GEN-05、TST-CI-08
 
 ### 11.1 先に書いて失敗させるテスト（画面の実装の順）
 
 | 順 | テスト | 確かめること | 要件 |
 | --- | --- | --- | --- |
-| 1 | 問題の網羅 | 29 種のすべてが、重大度と 3 つの鍵を持つ。String Catalog に 87 の鍵がすべてあり、空でない。`microphone_close_unconfirmed` が最上位になる | NFR-UX-04 |
+| 1 | 問題の網羅 | 31 種のすべてが、重大度と 3 つの鍵を持つ。String Catalog に 93 の鍵がすべてあり、空でない。`microphone_close_unconfirmed` が最上位になる | NFR-UX-04 |
 | 2 | 経過時間 | スナップショットの値から式どおりになる。中断中に変わらない。書式（`0:05`・`1:02:03`） | FR-REC-06 |
 | 3 | ロック画面の値 | 状態の写像（`capturing` → `recording`、`interrupted` → `interrupted`、`rebuilding` → `switchingInput`。`rebuilding` が `recording` にならない）。録音していない状態では `nil`。値の型に文字列がない | SEC-PLT-07、NFR-UX-03 |
 | 4 | タイトルの検証 | 改行・制御文字の除去、100 文字、空白だけ | TST-SEC-06 |
@@ -950,11 +955,11 @@ nonisolated final class UpdateChain: Sendable {
 | 6 | キーボードの判定 | `.keyboard` を拒否し、ほかを許可する | TST-SEC-10 |
 | 7 | コピーの指定 | `ClipboardWriter.options` が、端末内限定と、現在の時刻 + 300 秒の有効期限を返す | TST-SEC-08 |
 | 8 | 録音中の Store | 値を流して表示の値を確かめる。古い世代の値が捨てられる。最上位の問題が、最も高い重大度のものすべてになる。中断中に未保存がある（`recording_interrupted` と件数つきの `chunk_unsaved` を流す）とき、両方が最上位に出る | TST-GEN-05、FR-INT-02、FR-SAV-05 |
-| 9 | 同意確認の Store | 主ボタンの処理でだけ、同意確認の値が作られる。段階 2 では、承知のスイッチがないと開始できない | FR-CNS-01 |
+| 9 | 同意確認の Store | 主ボタンの処理でだけ、同意確認の値が作られる。段階 2 では、承知のスイッチがないと開始できない。通知の権限がない（差し替えの `isAuthorized()` が `false`）とき、通知の警告と「設定を開く」を出す値になり、主ボタンの処理は警告によらず開始を要求すること。権限があれば警告を出さないこと。画面が出た後に差し替えの `isAuthorized()` を `true` に変えて、前面に戻ったことを Store に伝えると、警告が消えること（§4.2） | FR-CNS-01、FR-INT-02 |
 | 10 | 確定待ちの Store | 理由の一覧と、失われる範囲の表示。例外確定は、確認の後にだけ要求される | FR-FIN-02 |
 | 11 | 詳細の Store | 版の内容から、セグメント・空白区間・失敗区間・利用できなかった区間が、時刻順に並ぶ。使えない版では、以前の版が出る。作り直しの保留のある `transcribing` の会議だけに「文字起こしを再開する」が出て、状態の帯が保留の理由を示す（保留のない `transcribing`・`finalized` の会議には出ない） | FR-TRV-02・03 |
 | 12 | 再生の位置 | セグメントの開始サンプルから、Chunk と位置が求まる。Chunk をまたぐ場合 | FR-TRV-01 |
-| 13 | UI テスト: 同意と開始 | 確認しないと録音が始まらない。設定に省略の項目がない | FR-CNS-01 |
+| 13 | UI テスト: 同意と開始 | 確認しないと録音が始まらない。設定に省略の項目がない。`-uiTestConsent none` で起動し、初回説明を「はじめる」まで進めた直後でも、録音の開始で同意確認が出て、確認しないと録音が始まらない（[e2e-test-items.md](../04-test-records/e2e-test-items.md) の E2E-01 の手順 6〜8） | FR-CNS-01 |
 | 14 | UI テスト: 権限 | 権限が拒否のとき、案内と「設定を開く」が出る | TST-INT-06 |
 | 15 | UI テスト: 録音から詳細 | 合成の入力で録音し、停止の確認を経て、詳細に進む | FR-REC-06 |
 | 16 | UI テスト: 確定待ち | 理由の表示と、例外確定の確認 | FR-FIN-02 |
@@ -963,6 +968,7 @@ nonisolated final class UpdateChain: Sendable {
 | 19 | 復旧の結果の表示 | DB の作り直しで、ハッシュの不一致 0 件・記録を読めない Chunk 0 件・隔離した書きかけ 1 件以上の結果から、`database_rebuilt` ではなく `database_rebuilt_damaged`（N は隔離の数）が出ること。3 つとも 0 件なら `database_rebuilt` になること | NFR-UX-04、TST-RCV-04 |
 | 20 | 言語アセットの取得の説明 | 詳細の Store と設定の Store で、可否を「アセットがない」にし、差し替えのエンジンが `installAssets` の呼び出しを記録する。「モデルを取得する」で取得の状態が「説明中」になり、説明（「会議データは送信されません」の鍵）を出す値になり、`installAssets` が呼ばれないこと。「ダウンロードする」で 1 回だけ呼ばれ「取得中」になること。説明中に「やめる」・閉じ・別のシートへの置き換え・画面から離れる・可否の変化のそれぞれで「未要求」に戻り、呼ばれないこと。閉じた後に、閉じた説明の識別子の「ダウンロードする」を流しても呼ばれず、もう一度「モデルを取得する」から説明を経れば呼ばれること。「未要求」の状態から「ダウンロードする」に当たる操作を流しても呼ばれないこと（説明を経ない取得の経路がない） | FR-STT-07、SEC-NET-03 |
 | 21 | UI テスト: 言語アセットの取得の説明 | `-uiTestSpeechEngine asset_missing` で起動し、確定した会議の詳細（SC-05）と設定（SC-08）のそれぞれで「モデルを取得する」を押す。説明（「OS が音声認識モデルをダウンロードします。会議データは送信されません」）と「ダウンロードする」「やめる」が出て、進み具合がまだ出ないこと（取得が始まっていない）。説明を出す前の画面に、取得を始める操作が「モデルを取得する」のほかにないこと。「やめる」と、下へのスワイプによる閉じのそれぞれの後に、進み具合が出ず「モデルを取得する」に戻ること（取得の状態が「未要求」。了承が持ち越されない）。説明の表示中に前面でなくなり覆いに置き換わった後、戻っても進み具合が出ず、取得には説明をもう一度出すこと。説明を出して「ダウンロードする」を押したときだけ、進み具合が出ること | SEC-NET-03、FR-STT-07 |
+| 22 | UI テスト: 設定にコピーの制限の解除がない | 設定（SC-08）を開き、操作できる要素が §4.6 で許した項目（「確定後に自動で文字起こしする」のスイッチ・「モデルを取得する」（モデルが必要なときだけ）・「はじめの説明を読む」）だけであること（名前の語で探すのではなく、許した項目の一覧と照合する。足した項目は、一覧を直すまで失敗する）。許した項目は、どれもコピーの指定を変えられない: 指定を作る `ClipboardWriter.options(now:)`（§7.3）は時刻だけを入力に取り、設定の値（`SettingsStoring`）を読まないので、端末内限定と有効期限（§11.1 の 7）は設定の操作によらない（7 の単体テストが、この入力で指定を確かめる）。キーボードの解除の項目がないことは実機（TST-SEC-10）で見る | SEC-PLT-01 |
 
 ### 11.2 差し替えと起動の引数
 
@@ -975,6 +981,8 @@ UI テストは、差し替えた構成でアプリを起動する（[architectu
 | `-uiTestAudioInput` | `sine`: 正弦波、`silence`: 無音、`none`: 使える入力がない（`ScriptedAudioInput`） |
 | `-uiTestSpeechEngine` | `fake`: 決まった結果を返す、`unavailable`: 可否が `unsupported_device`、`asset_missing`: 可否が `asset_missing`（言語アセットの取得が要る）。`installAssets` が呼ばれると進み具合を出し、終わると可否が `available` になる（呼び出しは通信をせず、差し替えの中で完了する。2026-11-30 に追加。E2E-22 と §11.1 の 21 が使う） |
 | `-uiTestFreeSpace` | `FixedFreeSpace` が返すバイト数 |
+
+通知の権限（`InterruptionNoticeScheduling.isAuthorized()`。§4.2）には起動の引数を設けない。UI テストの差し替え（`NoticeSchedulerSpy`）は常に `true` を返し、同意確認（SC-03）に通知の警告は出ない。警告の表示と、警告で開始を止めないことは、Store のテスト（§11.1 の 9）で確かめる。
 
 - Store の試験は、サービスを差し替えて値を流し込むだけで書く（View を起動しない）。
 - UI テストは、遷移と導線に絞る。表示の判断は、Store と Domain の単体テストで網羅する。
@@ -1036,12 +1044,13 @@ UI テストは、差し替えた構成でアプリを起動する（[architectu
 | NFR-L10N-01 | 文言 / NFR-L10N-01 コードが使う鍵が String Catalog にすべてある | MinutesMobileTests | 未実装 |
 | NFR-PRF-04 | 実機での確認（§11.4） | 実機 | 未実施 |
 | SEC-APP-01、TST-SEC-09 | UI: TST-SEC-09 前面でなくなると覆いが出る | MinutesMobileUITests | 未実装 |
-| SEC-PLT-01、TST-SEC-08 | コピー / TST-SEC-08 端末内限定と有効期限が付く | MinutesMobileTests | 未実装 |
+| SEC-PLT-01、TST-SEC-08 | コピー / TST-SEC-08 端末内限定と有効期限が付く。UI: SEC-PLT-01 設定にコピーの制限の解除の項目がない | MinutesMobileTests・MinutesMobileUITests | 未実装 |
 | SEC-PLT-06、TST-SEC-10 | キーボード / TST-SEC-10 キーボードの拡張機能だけを拒否する | MinutesMobileTests | 未実装 |
 | SEC-PLT-02 | 規則 `no_spotlight_user_activity`（[dev-environment.md](dev-environment.md) §6） | 静的解析 | 通過 |
 | TST-GEN-05 | 録音中の Store / TST-GEN-05 古い世代の値は捨てられる | MinutesMobileTests | 未実装 |
 | TST-CI-08 | 起動の引数（[architecture.md](architecture.md) §14） | MinutesApplicationTests | 未実装 |
 | NFR-UX-03 | 実機試験 TST-DEV-12 | 実機 | 未実施 |
+| SEC-PRV-04、TST-DEV-13 | 実機試験 TST-DEV-13（初回説明と設定画面の説明を読む） | 実機 | 未実施 |
 | SEC-APP-01、SEC-PLT-06 | 実機試験 TST-SEC-09・10 | 実機 | 未実施 |
 
 ---
@@ -1056,7 +1065,7 @@ UI テストは、差し替えた構成でアプリを起動する（[architectu
 | --- | --- | --- |
 | 各画面の配置・文言・用語の言い換え表 | SC-01〜SC-06・SC-08〜SC-11 の配置と文言を定めた（SC-07 は export.md）。内部の用語 16 個の言い換えを定めた | §3・§4 |
 | Store ごとの状態の型と、サービスから受け取る値の型 | 9 つの Store と状態の型。録音中は `RecordingSnapshot` と `RecordingStore`。古い応答は世代番号で捨てる | §5 |
-| 問題の種類の一覧と 3 点の文言 | 29 種の重大度と、3 点の文言（初版）。鍵は `problem.{種類}.{what・safety・action}` | §6 |
+| 問題の種類の一覧と 3 点の文言 | 31 種の重大度と、3 点の文言（初版）。鍵は `problem.{種類}.{what・safety・action}` | §6 |
 | 覆いを出す条件（アプリの状態のどの変化で出すか）と、キーボードの拒否の実装 | 覆いは、シーンが前面で操作中でなくなる通知で、専用のウィンドウを出す。キーボードは、アプリのデリゲートが `.keyboard` の拡張機能だけを拒否する | §7.1・§7.2 |
 | Live Activity の状態の型と更新の頻度。停止の確認の方法（確認か長押しか） | 型は `LockScreenContent`（状態と経過時間）。更新は、状態の変化では直ちに、録音中は累積サンプル数が 30 秒分進むたび（Chunk の確定・保存の成否によらない）、中断中は注入した `Scheduler` で 30 秒ごと。古くなる時刻は最後の更新の 90 秒後。停止は確認のダイアログ | §4.3・§8 |
 | Apple Intelligence の可否を OS に問い合わせる手段（SDK で確かめ、確認日と出典を添える）と、可否の 3 状態への対応づけ | FoundationModels の `SystemLanguageModel.default.availability` を `SummaryModelAvailabilityProviding` の背後で読む（iOS 27.2 SDK の宣言で確認。2026-11-27）。`.available` → 対応、`.unavailable(.deviceNotEligible)` → 非対応、`.unavailable(.appleIntelligenceNotEnabled)`・`.unavailable(.modelNotReady)`・未知の理由 → 無効 | §4.6 |
@@ -1079,7 +1088,7 @@ UI テストは、差し替えた構成でアプリを起動する（[architectu
 | 文言（§4・§6）が利用者に伝わる | 初版 | オーナーの確認。実機試験で読みにくい文を直す |
 | アプリターゲット（既定の分離が MainActor）での Store と View のビルド | 一時の Package（同じ設定）でだけ確かめた | 画面の実装 |
 | ウィジェット拡張の見た目のコード | 書いていない（ビルドしていない） | 画面の実装の最後 |
-| 2026-11-27〜30 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`・`topProblems`、§6 の `severity(of:)` の `exportAudioMissing`、§8 の `LiveActivityPresenter` の `staleDate` と起点の維持・古い `start` を捨てる世代番号、2026-11-30 に足した `LockScreenStatus.switchingInput` と `rebuilding` の写像）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
+| 2026-11-27〜30 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`・`topProblems`、§6 の `severity(of:)` の `exportAudioMissing`・`exportAudioPositionUnknown`（12-02）・`exportChangedDuringExport`（12-05）、§8 の `LiveActivityPresenter` の `staleDate` と起点の維持・古い `start` を捨てる世代番号、2026-11-30 に足した `LockScreenStatus.switchingInput` と `rebuilding` の写像）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
 
 ---
 

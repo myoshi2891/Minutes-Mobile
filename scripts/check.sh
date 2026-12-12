@@ -52,6 +52,7 @@ TOOLS="$ROOT/.tools/bin"
 PROJECT="MinutesMobile.xcodeproj"
 SCHEME="MinutesMobile"
 PACKAGE="Packages/MinutesKit"
+PACKAGE_SCHEME="MinutesKit-Package"
 UI_TESTS="MinutesMobileUITests"
 MINIMUM_OS=27.2
 PACKAGE_COVERAGE_TARGET=90
@@ -1023,6 +1024,9 @@ step_7() {
   destination=$(test_destination)
   xcodebuild -quiet -project "$PROJECT" -scheme "$SCHEME" -destination "$destination" \
     -skip-testing:"$UI_TESTS" test
+  # Package のテストをシミュレータでも実行する（BD-DEV-04）。アプリの共有のスキームからは Package のテストターゲットを
+  # 参照できない（dev-environment.md §11.2）ので、Package の中で Package のスキームを使う
+  (cd "$PACKAGE" && xcodebuild -quiet -scheme "$PACKAGE_SCHEME" -destination "$destination" test)
 }
 
 step_8() {
@@ -1064,7 +1068,7 @@ step_8() {
   # 手順 7 が測ったのは固定した入力の写しなので、測ったときの写しの Sources の行を数える（現在の場所から求め直さない）
   scripts/coverage-report.py "$COVERAGE_COPY" --measured-sources "$recorded_sources" --target "$PACKAGE_COVERAGE_TARGET"
   release_coverage_lock
-  echo "警告: アプリ側（全体 70%）の集計は、アプリのテストターゲットを追加する作業で実装する（TST-CI-07）"
+  echo "警告: アプリ側（全体 70%）の集計は、アプリの最初のテストを書く作業（ui の実装）で実装する（TST-CI-07）"
 }
 
 step_9() {

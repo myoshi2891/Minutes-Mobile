@@ -8,6 +8,8 @@ strict: true
 excluded:
   - .tools
   - .build
+  # 中核ロジックの Package の swift test の出力先（直下の .build だけでは除けない。自動生成のテストの入口を解析させない）
+  - Packages/MinutesKit/.build
   - build
   - DerivedData
   - tools/lint-fixtures
@@ -22,6 +24,10 @@ force_cast: error
 force_unwrapping:
   severity: error
   ignored_literal_argument_functions: []
+# 複数行の配列・辞書の末尾カンマを必須にする。SwiftFormat の trailingCommas（末尾カンマを付ける）と向きを揃える
+# （既定のままでは 2 つの検査が互いに矛盾する。architecture.md §11.2）
+trailing_comma:
+  mandatory_comma: true
 
 # match_kinds はコメントと文字列の中の一致を除くために指定する（コードとして現れた場合だけ検出する）
 custom_rules:
