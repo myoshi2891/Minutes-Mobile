@@ -348,6 +348,10 @@ public struct ExportSnapshot: Equatable, Sendable {
     /// メモリ上の未保存 Chunk と永続化した未保存の記録（連番・元の範囲）
     public let unsaved: [UnsavedChunkEntry]
     public let gaps: [MeetingDocument.GapRecord]
+    /// 解消していない割り込みの記録: pendingInterruptions（storage.md §3.1）のうち、対応する空白区間（同じ識別子、または
+    /// awaitedRebuildGeneration の再構築の空白区間）が gaps にないもの（recording.md §5.4 のⓓ-2 で残した記録など）。
+    /// 空白区間に置き換えず、長さを補わない。目録の unresolvedInterruptions の元（§4.2）
+    public let unresolvedInterruptions: [MeetingDocument.PendingInterruptionRecord]
     /// lossRecord・隔離した連番・長さが不明な欠落
     public let losses: LossSummary
     /// タイトル・開始日時・確定方式・停止の記録（MeetingDocument.StopRecord。目録の stop の元）・入力経路の履歴・会議の状態
@@ -364,7 +368,7 @@ public protocol ExportSource: Sendable {
 | 項目 | 設計 |
 | --- | --- |
 | 取得の方法 | `MeetingStore.exportSnapshot(of:)`（actor のメソッド）は、中に `await` を持たない。呼び出し側の `await` は actor に入るための待ちで、メソッドの中では別の処理（保存の再試行の成功など）が割り込まない。値はすべて、同じ時点の actor のメモリ上の状態（会議ごとの `MeetingState`。[storage.md](storage.md) §5.1）から取る |
-| メモリ上に持つ形 | `MeetingStore` は会議ごとに `MeetingState`（値型）を持つ: 保存済みの Chunk の一覧（連番 → `SavedChunkEntry`）、未保存（連番 → `UnsavedChunkEntry`。メモリ上の保持と永続化した記録の両方）、空白区間、欠落の記録、会議のメタデータ。起動の後は、起動時の照合（[storage.md](storage.md) §9）の結果から作る |
+| メモリ上に持つ形 | `MeetingStore` は会議ごとに `MeetingState`（値型）を持つ: 保存済みの Chunk の一覧（連番 → `SavedChunkEntry`）、未保存（連番 → `UnsavedChunkEntry`。メモリ上の保持と永続化した記録の両方）、空白区間、割り込みの記録（`pendingInterruptions`。空白区間に置き換えていないもの。§3.4 の `unresolvedInterruptions` の元）、欠落の記録、会議のメタデータ。起動の後は、起動時の照合（[storage.md](storage.md) §9）の結果から作る |
 | 書き込みの前に状態へ反映する順序 | どの変更も、**同じ同期のメソッドの中で、先に `MeetingState` を更新してから** DB・`meeting.json` の書き込みを発行する（Chunk の登録は、登録の取引と `MeetingState` の更新を同じメソッドの中で続けて行う。未保存の記録の削除も同じ）。書き込みの I/O が終わっていなくても、状態に反映済みの登録・追加・削除・タイトルの変更はスナップショットに入る |
 | 再試行の成功がスナップショットを変えないこと | スナップショットは値型の写しで、`MeetingState` への参照を持たない。書き出しは、手順 2 で取った写しの Chunk の一覧と未保存の記録だけを使い、その後の再試行の成功（未保存から保存済みへの移動）を見ない。1 つの写しの中で、同じ Chunk が保存済みと未保存の両方に現れるのは、一部だけ救済した連番（正しい状態）だけである |
 | 使う手順 | §3.1 の手順 2（要求の検査）の直後、手順 3 の作業の受け付けより前に 1 回だけ取り（メモリ上の写しで会議のファイルを開かないので、受け付けの前でよい。受け付けに失敗したら捨てる）、目録（§4.2）・連結した録音（§2）・文字起こしの書き出し（§8）・ファイル名（§5）・注記（§2）のすべてをこの写しから作る |
@@ -681,6 +685,38 @@ public struct ExportManifest: Equatable, Sendable, Codable {
         }
     }
 
+    /// 解消していない割り込み（§3.4 の ExportSnapshot.unresolvedInterruptions）。空白区間（gaps）とは別の一覧で、長さの欄を
+    /// 持たない（記録されておらず、推定しない）。position は排出の完了の位置（drainedAtSample）で、印のない記録は null（位置が未確定）
+    public struct UnresolvedInterruption: Equatable, Sendable, Codable {
+        public var position: Int64?
+        public var eventAt: Timestamp
+        public var reason: GapReason
+
+        private enum CodingKeys: String, CodingKey {
+            case position, eventAt, reason
+        }
+
+        /// Omission と同じく、欄がなければ keyNotFound で拒否し、null だけを nil にする（「欄がない」と「位置が未確定」を取り違えない）
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            position = try container.decode(Int64?.self, forKey: .position)
+            eventAt = try container.decode(Timestamp.self, forKey: .eventAt)
+            reason = try container.decode(GapReason.self, forKey: .reason)
+        }
+
+        /// position は欄を必ず書き、nil は明示の null にする（Chunk と同じ理由）
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            if let position {
+                try container.encode(position, forKey: .position)
+            } else {
+                try container.encodeNil(forKey: .position)
+            }
+            try container.encode(eventAt, forKey: .eventAt)
+            try container.encode(reason, forKey: .reason)
+        }
+    }
+
     public var formatVersion: Int
     /// アプリの版（例: "1.0 (12)"）
     public var appVersion: String
@@ -697,11 +733,12 @@ public struct ExportManifest: Equatable, Sendable, Codable {
     public var chunks: [Chunk]
     public var omissions: [Omission]
     public var gaps: [MeetingDocument.GapRecord]
+    public var unresolvedInterruptions: [UnresolvedInterruption]
     public var routes: [MeetingDocument.RouteRecord]
 
     private enum CodingKeys: String, CodingKey {
         case formatVersion, appVersion, meetingId, title, startedAt, totalSamples, totalSamplesIsPartial
-        case finalizationMode, stop, chunks, omissions, gaps, routes
+        case finalizationMode, stop, chunks, omissions, gaps, unresolvedInterruptions, routes
     }
 
     /// finalizationMode は欄を必ず書き、nil（確定待ち）は明示の null にする（Chunk と同じ理由）
@@ -727,6 +764,7 @@ public struct ExportManifest: Equatable, Sendable, Codable {
         try container.encode(chunks, forKey: .chunks)
         try container.encode(omissions, forKey: .omissions)
         try container.encode(gaps, forKey: .gaps)
+        try container.encode(unresolvedInterruptions, forKey: .unresolvedInterruptions)
         try container.encode(routes, forKey: .routes)
     }
 }
@@ -742,10 +780,11 @@ public struct ExportManifest: Equatable, Sendable, Codable {
 | `chunks` | 入れた Chunk ごとに、連番・開始サンプル・サンプル数・保存時の SHA-256・検証の結果（手順 5 の結果。`verified`・`hash_mismatch`・`unverified`）・途中で変わったかの印（`changedDuringExport`。常に書く）。WAV は連番で対応する（`mic/{連番}.wav`）。**位置の分からない録音**（§2 の例外）は開始サンプルが `null` で、保存時のハッシュの記録を読めなければ SHA-256 も `null`・検証の結果は `unverified` になる。開始サンプルが分かっている Chunk は、常に数値である（ハッシュの記録がない・読めず、含めると選んだものは `sha256` `null`・`unverified`）。検証の後に中身が変わった Chunk（§3.1）は `changedDuringExport` が `true` で、検証の結果は手順 5 のまま（`unverified` などを書き換えない）、`exportedSHA256` は ZIP に入れたバイト列の値である。位置の分からない録音のサンプル数は `totalSamples` に数えず、`totalSamplesIsPartial` を `true` にする |
 | `omissions` | 入れていない区間ごとに、連番の範囲（`firstSequenceNo`・`lastSequenceNo`。1 つなら同じ値）・全体の開始サンプル・全体のサンプル数（分からなければ `null`）・連番ごとの理由（`reasons`。連番の順で、件数は範囲の連番の数。欠番・ファイル欠損・不正なヘッダ・隔離・失われた未保存・メモリ上の未保存・検証できないので含めなかった）。欠ける連番が続き、各連番の位置と長さが決まらない場合は、全体を 1 項目にする（基本設計 §2 の③。例: 連番 5〜7 が隔離・欠番・隔離なら、`firstSequenceNo` 5・`lastSequenceNo` 7・`reasons` `["quarantined", "missing_sequence", "quarantined"]`） |
 | `gaps` | 空白区間（位置・長さ・理由・開始日時。閉じた時刻が届いた時刻による上限かの印 `endIsArrivalBound`。真なら長さは上限で、直後の音声と時間軸の上で重なりうる。[recording.md](recording.md) §4.1） |
+| `unresolvedInterruptions` | 解消していない割り込みの記録（基本設計 §2。確定待ちの会議で、空白区間に置き換えないまま残した記録）。位置（排出の完了の位置。印のない記録は `null`）・事象時刻・理由。長さの欄はない（記録されておらず、推定しない）。`gaps` に入れない（長さを補った空白区間を作らない）。この位置より後の音声の会議時刻は、目録からは決まらない。対応する空白区間がスナップショットの `gaps` にある記録は、その空白区間で表すので入れない。なければ空の配列。2026-12-12 に足した欄で、目録の実装はまだないので、形式の版は上げずに版 1 の定義を変えた |
 | `routes` | 入力経路の履歴（種別・sample rate・チャンネル数・理由）。機器の名前は、アプリが記録していないので入らない |
 
 - 欄の順序を固定して符号化する（`PersistedJSON.encode`）。同じ内容から、同じバイト列になる。
-- `chunks` の `startSample`・`sha256`、`omissions` の `startSample`・`sampleCount`、目録の `finalizationMode`・`stop` は、値がなくても欄を省かず、`null` を書く。合成された `Codable` は `nil` の欄を省くので、`ExportManifest`・`ExportManifest.Chunk`・`ExportManifest.Omission` は `encode(to:)` を自分で書き、これらの欄を `encodeNil(forKey:)` で書く（`PersistedJSON.encode` の実装によらない。§10.1 の 13・22 で、目録の JSON にこれらの欄が `null` として現れることを確かめる）。
+- `chunks` の `startSample`・`sha256`、`omissions` の `startSample`・`sampleCount`、`unresolvedInterruptions` の `position`、目録の `finalizationMode`・`stop` は、値がなくても欄を省かず、`null` を書く。合成された `Codable` は `nil` の欄を省くので、`ExportManifest`・`ExportManifest.Chunk`・`ExportManifest.Omission`・`ExportManifest.UnresolvedInterruption` は `encode(to:)` を自分で書き、これらの欄を `encodeNil(forKey:)` で書く（`PersistedJSON.encode` の実装によらない。§10.1 の 13・22 で、目録の JSON にこれらの欄が `null` として現れることを確かめる）。
 - 緊急書き出し（§7）の目録では、未保存の Chunk は保存時のハッシュの記録を持たないので、`sha256` は `null`、`exportedSHA256` は書き出した WAV のバイト列の値、`verification` は `unverified` にする。
 - 受け取った側は、`chunks` の `exportedSHA256`（書き出した WAV の値）と、展開した WAV のハッシュを比べて、転送・保管の途中の意図しない破損（ビット化け・途中で切れたファイルなど）の有無を確かめられる。**改変の検出は保証しない:** 目録は同じ ZIP の中にあり、ZIP を書き換えられる者は WAV と目録の `exportedSHA256`（と `sha256`）を一緒に書き換えられるので、一致しても改変されていないことの証明にはならない。改変の検出に使えるのは、照合に使うハッシュを ZIP とは別の信頼できる経路で受け取った場合に限り、MVP はその経路を提供しない（基本設計 §4.1。想定する脅威の範囲は SEC-INT-01 と同じ）。`sha256` は保存時の録音のハッシュ（ハッシュの記録）で、書き出した WAV と比べる値ではない。`verification` が `hash_mismatch` の Chunk では、`sha256` と書き出した WAV の値はふつう異なる（保存時と内容が違うことを示す。ただし `changedDuringExport` が `true` で、検証の後に保存時のバイト列へ戻った場合は、同じ値になりうる。そのときも `verification` は手順 5 の `hash_mismatch` のまま）。`unverified` の Chunk では `sha256` が `null` である。
 - 目録には会議のメタデータ（D3）が入る。書き出しは利用者の意思なので含める（基本設計 §10）。文字起こしの本文（D2）は入れない。
@@ -1079,6 +1118,7 @@ public enum TranscriptLine {
 | 24 | 開始位置が分かっている検証できない Chunk（結合） | ヘッダの検証に通り、開始位置が分かっていてハッシュの記録がない・読めない Chunk がある会議で、録音一式と連結した録音のどちらでも、手順 6 でハッシュが合わない Chunk とは別の件数で示され、選ぶまで作成が始まらないこと（`unknownChunkPosition` にならないこと）。録音一式で含めると選べば `chunks` に開始サンプル（数値）・`sha256` `null`・`unverified` で載って `omissions` に入らず、含めないと選べば（既定）ZIP に入らず `omissions` に開始サンプル・サンプル数（数値）・理由 `unverified` で入ること。連結した録音で含めると選べばその位置に音声が入り `ICMT` に `MinutesMobile unverified:` の項目とファイル名の `_unverified` が付き（欠落もハッシュの不一致もない会議でも `LIST` チャンクが付くこと）、含めないと選べばその範囲が無音で補われ `MinutesMobile loss:` の項目（理由 `unverified`）が入ること。ハッシュが合わない Chunk が同時にある場合も、2 つの件数と選択が分かれていること | FR-EXP-01、SEC-INT-01 |
 | 25 | 検証の後の変化（結合） | 手順 5 の後・手順 8 の前に Chunk を 1 バイト変える（読み取りを差し替えて順序を決める）。録音一式では中止されず、目録のその Chunk の `changedDuringExport` が `true`・検証の結果が手順 5 のまま（`verified`。含めると選んだハッシュの記録がない Chunk を変えた場合は `unverified` のまま）・`exportedSHA256` が ZIP に入れたバイト列の値になり、共有シートの前に問題 `export_changed_during_export` で件数が示され、選ぶまで共有シートが出ないこと。共有すると選べば共有シートが出て、共有しないと選べば `cancelled` になり一時ファイルが残らないこと。連結した録音では `storage` の `verification_mismatch` で共有されずに一時ファイルが消え、やり直しを選べること。変えなければ何も尋ねず、続けると選んだハッシュが合わない Chunk・含めると選んだハッシュの記録がない Chunk も、検証のときから変わらない限り改めて尋ねないこと。ヘッダを壊す変更では、録音一式・連結した録音のどちらも、そのバイト列を書く前に `storage` の `verification_mismatch` で中止され、`changedDuringExport` の印つきでも ZIP に入らず、一時ファイルが残らないこと。長さだけを変える（末尾にバイトを足す・切り詰める）変更でも、その Chunk を読む前に同じく中止され、見積もりを超えて書かないこと。大きさの確認の後・2 回目の読みの途中で末尾にバイトを足す・切り詰める（読み取りを差し替えて順序を決める）と、どちらも中止され、その Chunk について「44 + サンプル数 × 2」より多くは書かれず、一時ファイルが残らないこと（読む前の中止と違い、その Chunk の途中までのバイト列がすでに書かれていてよい）。ハッシュが合わない Chunk（続けると選んだもの）を、検証の後に保存時のバイト列へ戻すと、`changedDuringExport` が `true`・検証の結果が `hash_mismatch` のまま・`exportedSHA256` が `sha256` と同じ値になること。含めると選んだハッシュの記録がない Chunk では、1 回目の値を控えても、目録の `sha256` が `null` のままで、ハッシュの記録のファイルが作られないこと | SEC-INT-01 |
 | 19 | UI テスト: 警告 | 警告を了承しないと、共有シートが出ないこと | FR-EXP-03 |
+| 26 | 解消していない割り込みの記録（結合） | 確定待ちの会議の保存の actor に、空白区間のない割り込みの記録（印があり、排出の完了の位置より後に保存済みの Chunk がある。[recording.md](recording.md) §5.4 のⓓ-2）を置いて録音一式を書き出す。目録の `unresolvedInterruptions` にその記録が位置（排出の完了の位置）・事象時刻・理由で 1 件入り、`gaps` には入らず、長さの欄がないこと。印のない記録は `position` が省かれずに `null` として現れること。対応する空白区間が保存の actor の状態にある記録（空白区間の永続化を待つ記録・再構築の空白区間への関連付けを待つ記録）は入らず、空白区間として `gaps` に 1 つだけ入ること。連結した録音は、記録のない会議と同じサンプル数・同じバイト列で作られること | FR-EXP-01 |
 
 ### 10.2 差し替え
 
@@ -1174,7 +1214,7 @@ public enum TranscriptLine {
 | 120 分の録音一式を作るのにかかる時間 | 測っていない | 書き出しの実装（進み具合を表示する） |
 | Markdown のエスケープの対象の文字が、十分である | 一般的な記法の文字を対象にした。表示するアプリの方言による | 書き出した Markdown を、代表的なアプリで開いて確かめる |
 | 連結した録音の上限（4 GiB 未満。約 37 時間分） | 実用上は届かない | — |
-| 2026-11-27〜12-06 に変えた・足したコード片（12-03 に変えた §4.2 の `ExportManifest.Omission.init(from:)` の `startSample`・`sampleCount` の欄を必須にした復号、12-05 に足し 12-06 に `ExportManifest.Chunk.changedDuringExport`（検証の結果とは別の欄。`Verification` の場合分けからは外した）へ移した §4.2 の途中で変わった印、12-01 に変えた §2 の `ConcatenationPlan.make` の `hasUnknownPositionChunk` と、§4.2 の `ExportManifest.Omission` の連番の範囲・連番ごとの理由・`init?`・`init(from:)`・`OmissionReason.unverified`、§4.2 の `ExportManifest.stop`（11-30）、§2 の `WAVAnnotation`、§3.4 の `ExportSnapshot`・`ExportSource`、§4.2 の `ExportManifest.Chunk` の `startSample`・`sha256` の省略可能化と `encode(to:)`・`Verification.unverified`、§8 の `MarkdownEscaper` のスカラーでの比較）がビルドできる | ビルドしていない（§10.3 の確認は、それより前の版のもの） | 書き出しの実装の最初にビルドとテストで確かめ、本書を直す |
+| 2026-11-27〜12-12 に変えた・足したコード片（12-12 に足した §3.4 の `ExportSnapshot.unresolvedInterruptions` と §4.2 の `ExportManifest.UnresolvedInterruption`・`unresolvedInterruptions`、12-03 に変えた §4.2 の `ExportManifest.Omission.init(from:)` の `startSample`・`sampleCount` の欄を必須にした復号、12-05 に足し 12-06 に `ExportManifest.Chunk.changedDuringExport`（検証の結果とは別の欄。`Verification` の場合分けからは外した）へ移した §4.2 の途中で変わった印、12-01 に変えた §2 の `ConcatenationPlan.make` の `hasUnknownPositionChunk` と、§4.2 の `ExportManifest.Omission` の連番の範囲・連番ごとの理由・`init?`・`init(from:)`・`OmissionReason.unverified`、§4.2 の `ExportManifest.stop`（11-30）、§2 の `WAVAnnotation`、§3.4 の `ExportSnapshot`・`ExportSource`、§4.2 の `ExportManifest.Chunk` の `startSample`・`sha256` の省略可能化と `encode(to:)`・`Verification.unverified`、§8 の `MarkdownEscaper` のスカラーでの比較）がビルドできる | ビルドしていない（§10.3 の確認は、それより前の版のもの） | 書き出しの実装の最初にビルドとテストで確かめ、本書を直す |
 
 ---
 

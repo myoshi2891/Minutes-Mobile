@@ -1678,14 +1678,14 @@ UI テストは、録音・音声認識・空き容量・保存ルートを差�
 
 | 要件 | 検査・試験 | 実行する場所 | 状態 |
 | --- | --- | --- | --- |
-| TST-CI-01 | `check.sh` 手順 4（言語モードと警告の設定）・手順 6（ビルド） | プッシュ前 | 手順 6 は通過。手順 4 は作業単位 2 の後 |
-| TST-CI-02 | `check.sh` 手順 7 | プッシュ前 | 作業単位 2 の後 |
-| TST-CI-03 | `check.sh` 手順 1・2、`test-lint-rules.py` | コミット前・プッシュ前 | 手順 2 は通過。手順 1 は作業単位 2 の後 |
+| TST-CI-01 | `check.sh` 手順 4（言語モードと警告の設定）・手順 6（ビルド） | プッシュ前 | 通過（手順 4 は 2026-12-01。作業単位 2 の §12.1 の変更で `SWIFT_VERSION = 6.0` と警告をエラー扱いにした。手順 6 は §4.1） |
+| TST-CI-02 | `check.sh` 手順 7 | プッシュ前 | 通過（2026-12-12。作業ツリーでの実行。Package のテスト 17 件。アプリ側のテストは 0 件）。専用の作業ツリー（`--require-clean`・プッシュ前のフック）での確認は未確認（§20 の「断定しない事項」） |
+| TST-CI-03 | `check.sh` 手順 1・2、`test-lint-rules.py` | コミット前・プッシュ前 | 通過（手順 1 は 2026-12-01。テンプレートの `ContentView.swift` の import の並び順を直した。手順 2 は §4.1） |
 | TST-CI-04 | `check.sh` 手順 3、`test-checks.py gitleaks` | コミット前・プッシュ前 | 通過 |
 | TST-CI-05 | `check.sh` 手順 5、`test-checks.py dependencies` | プッシュ前 | 通過 |
-| TST-CI-06、TST-SEC-03 | `check.sh` 手順 4、`test-checks.py settings` | プッシュ前 | 作業単位 2 の後（自己試験は通過） |
+| TST-CI-06、TST-SEC-03 | `check.sh` 手順 4、`test-checks.py settings` | プッシュ前 | 通過（2026-12-01。違反 8 件を §12.1 の変更と §14.1 のマニフェストの作成で解消した。Bundle Identifier の警告は残る。自己試験も通過） |
 | TST-CI-07 | `check.sh` 手順 8、`coverage-report.py`、`test-checks.py coverage` | プッシュ前 | Package の集計は確認済み。アプリ側は未実装 |
-| TST-CI-08 | `check.sh` 手順 9 | PR の作成前 | 作業単位 2 の後 |
+| TST-CI-08 | `check.sh` 手順 9 | PR の作成前 | 手順は通過（2026-12-02。作業ツリーでの実行）。UI テストは 0 件で、まだ何も確かめていない（最初の UI テストは ui の実装で書く）。専用の作業ツリーでの確認は未確認（§20 の「断定しない事項」） |
 | SEC-SUP-01 | `check.sh` 手順 0、`test-checks.py versions` | プッシュ前 | 通過 |
 | SEC-SUP-02 | `check.sh` 手順 5 | プッシュ前 | 通過 |
 | SEC-SUP-03 | `check.sh` 手順 3 | コミット前・プッシュ前 | 通過 |

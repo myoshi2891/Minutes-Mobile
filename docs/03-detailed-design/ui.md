@@ -528,7 +528,7 @@ public struct ProblemPresentation: Equatable, Sendable {
 | `notifications_denied` | お知らせ | 通知が許可されていません | 録音に影響はありません | 録音の中断を通知で知りたい場合は、「設定」アプリで通知を許可してください |
 
 - `storage_critical` は録音中に出す。録音の開始の前（同意確認の画面の段階 2）には、この 3 点を使わず §4.2 の文を使う（開始の前には、守る録音も保存できなくなる新しい音声もないため）。「録音は続いています」とは書かない（中断中に `recording_interrupted` と並んで出ることがあるため）。
-- 連結した録音で、位置の分からない録音と長さの分からない欠落が同時にある場合（`ExportFailure.unknownChunkPosition` の `alsoUnknownLengthLoss` が真）は、`export_audio_position_unknown` と `export_audio_missing` を並べて出す（どちらも警告。欠落した部分の音声が失われていることを、位置の分からない録音の案内で隠さない。[export.md](export.md) §3.1 の手順 6）。欠落がなければ `export_audio_position_unknown` だけを出す。
+- 連結した録音で、位置の分からない録音と長さの分からない欠落が同時にある場合（`ExportFailure.unknownChunkPosition` の `alsoUnknownLengthLoss` が真）は、`export_audio_position_unknown` と `export_audio_missing` を並べて出す（どちらも警告。欠落した部分の音声が失われている可能性があることを、位置の分からない録音の案内で隠さない。失われたとは言い切らない。[export.md](export.md) §3.1 の手順 6）。欠落がなければ `export_audio_position_unknown` だけを出す。
 
 ---
 
