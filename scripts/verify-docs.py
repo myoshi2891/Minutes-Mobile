@@ -86,8 +86,10 @@ REFERENCE_DEFINITION = re.compile(r"""^ {0,3}\[([^\]]+)\]:\s*(<[^<>\n]+>|\S+)"""
 # 定義のラベルだけの行と、次の行に書いたリンク先（CommonMark。リンク先の後はタイトルだけを書ける）
 REFERENCE_LABEL = re.compile(r"""^ {0,3}\[([^\]]+)\]:[ \t]*$""")
 REFERENCE_DESTINATION = re.compile(r"""^[ \t]*(<[^<>\n]+>|[^\s<]\S*)""")
-# 参照形式のリンクの使用（[文][ラベル] と、省略形の [ラベル][]）
-REFERENCE_LINK = re.compile(r"\[([^\]]*)\]\[([^\]]*)\]")
+# 参照形式のリンクの使用（[文][ラベル] と、省略形の [ラベル][]）の文の部分。直後の「[」からのラベルは REFERENCE_LINK_LABEL で読む
+REFERENCE_LINK = re.compile(r"\[([^\]]*)\](?=\[)")
+# 参照形式のリンクのラベル（[ラベル]）。最初の「]」で終わる（CommonMark。タグを残した行で読む）
+REFERENCE_LINK_LABEL = re.compile(r"\[([^\]]*)\]")
 # 短縮形の参照のリンク（[ラベル]）。直後に「[」「(」が続くもの（ほかの形のリンク）・「]」の直後のもの（[文][ラベル] の後半）・
 # エスケープした「[」・脚注（[^1]）は除く
 SHORTCUT_LINK = re.compile(r"(?<![\\\]])\[(?!\^)([^\[\]]+)\](?![\[(])")
@@ -746,7 +748,8 @@ def mask_code_spans(text: str, keep_tags: bool = False) -> str:
             tag = RAW_HTML_TAG.match(text, position)
             if tag is not None:
                 # タグは表示されない 1 つの塊。属性の中の括弧で、囲むリンクを無効にしない（改行は残す）。keep_tags では
-                # 同じ位置にタグの文字を残す（参照のラベルを定義と照合するため。区切りの判定は keep_tags なしの結果で行う）
+                # 同じ位置にタグの文字を残す（参照のラベルを定義と照合し、ラベルの終わりの「]」を探すため。ほかの区切りの判定は
+                # keep_tags なしの結果で行う）
                 out.append(tag.group(0) if keep_tags else "".join("\n" if item == "\n" else " " for item in tag.group(0)))
                 position = tag.end()
                 previous = ""
@@ -1537,8 +1540,9 @@ class Checker:
             # リンクに見えないようにする（「[a]`x`(b.md)」を「[a](b.md)」にしない）。コードは段落の中で行をまたぎうるので、
             # 段落（続きの行をつないだもの）ごとに探し、改行は残して行に戻す（診断の行番号を保つ。引用の段落も印を除いた本文で同じ）
             masked: List[Tuple[int, str, bool]] = []
-            # 各行の、タグを残した版（位置は masked の行と同じ）。参照のラベルは区切りをタグを除いた行で探し、文字はこちらから
-            # 取り出す（定義のラベルはタグの文字を含む。「[a <b>x</b>][]」を「[a <b>x</b>]: …」と照合する）
+            # 各行の、タグを残した版（位置は masked の行と同じ）。参照のリンクの文の区切りはタグを除いた行で探し、文字はこちらから
+            # 取り出す（定義のラベルはタグの文字を含む。「[a <b>x</b>][]」を「[a <b>x</b>]: …」と照合する）。文の後のラベルの
+            # 終わりの「]」はこちらで探す（CommonMark でタグが括弧より強く結びつくのはリンクの文だけで、ラベルはタグの中の「]」でも終わる）
             tagged: List[str] = []
             paragraph: List[Tuple[int, str, bool]] = []
             for entry in entries + [(0, "", False)]:
@@ -1575,16 +1579,18 @@ class Checker:
                     found = REFERENCE_LINK.search(line, position)
                     if found is None:
                         break
-                    text_part, label = label_at(found, 1), label_at(found, 2)
+                    # ラベルは文の直後の「[」から、タグを残した行で最初の「]」まで（タグを空白にした行では、タグの中の「]」が隠れる）
+                    labelled = REFERENCE_LINK_LABEL.match(original, found.end())
+                    text_part = label_at(found, 1)
                     # 定義のないラベルはリンクにならない（GFM でもそのまま文字として表示される）。その場合は次の「[」から
                     # 読み直す（[foo][bar][baz] の [bar] が未定義でも、後ろの [bar][baz] を参照として確かめる）
-                    target = definitions.get(reference_label(label or text_part))
-                    if target is None:
+                    target = definitions.get(reference_label(labelled.group(1) or text_part)) if labelled else None
+                    if labelled is None or target is None:
                         following = line.find("[", found.start() + 1)
                         position = following if following != -1 else len(line)
                         continue
                     targets.append(target)
-                    position = found.end()
+                    position = labelled.end()
                     # 直後に続く「[ラベル]」（後ろに「[」「(」が続かないもの）は短縮形の参照になりうる。SHORTCUT_LINK は「]」の
                     # 直後の「[」を除くので、ここで確かめる（後ろに「[」が続くものは、次の繰り返しが参照として読む）
                     adjacent = re.compile(r"\[(?!\^)([^\[\]]+)\](?![\[(])").match(line, position)
