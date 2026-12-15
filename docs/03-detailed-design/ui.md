@@ -191,7 +191,7 @@
 | セグメント | 時刻（`12:34`）と本文。タップで、その位置から原音を再生する |
 | 聞き取りに自信がない部分（信頼度がしきい値未満） | 本文に下線の点線と、行頭の印（「?」のアイコン）。色だけで区別しない（FR-STT-08、NFR-UX-02）。VoiceOver では「聞き取りに自信がない部分」と読む |
 | 文字起こしできなかった区間（`failedChunks`） | 「この区間（12:00〜12:30）は文字起こしできませんでした」と「再試行」（FR-TRV-02） |
-| 空白区間（`gaps`） | 「録音が中断していました（約 2 分）」と理由（「着信などの割り込み」「マイクの切り替え」「処理が追いつかなかった」）。長さが分からない場合は「長さは不明」（FR-TRV-03）。印 `endIsArrivalBound` のある空白区間（[recording.md](recording.md) §4.1 の「取り込みの時刻」の④）は、長さに「（最大）」を添え、「この後の時刻は、実際より遅れて表示されることがあります」を添える（長さとその後の会議時刻を正確な時刻として示さない）。長さが分からない中断を承認して作った途中の空白区間（長さ「不明」で、後に音声がある。[recording.md](recording.md) §5.4 のⓓ-2、UD-11）は「録音が中断していました（中断の長さは不明）」とし、「この後の時刻は、中断の長さの分だけ実際より前の時刻で表示されます」を添える（その後の会議時刻を正確な時刻として示さない。印の求め方は [architecture.md](architecture.md) §4 の `AudioTimeline`） |
+| 空白区間（`gaps`） | 「録音が中断していました（約 2 分）」と理由（「着信などの割り込み」「マイクの切り替え」「処理が追いつかなかった」）。長さが分からない場合は「長さは不明」（FR-TRV-03）。印 `endIsArrivalBound` のある空白区間（[recording.md](recording.md) §4.1 の「取り込みの時刻」の④）は、長さに「（最大）」を添え、「この後の時刻は、実際より遅れて表示されることがあります」を添える（長さとその後の会議時刻を正確な時刻として示さない）。長さが分からない中断を承認して作った途中の空白区間（長さ「不明」で、後に音声がある。[recording.md](recording.md) §5.4 のⓓ-2、UD-11）は「録音が中断していました（中断の長さは不明）」とし、「この後の時刻は、中断の長さを数えていないため正確ではありません」を添える（その後の会議時刻を正確な時刻として示さない。印の求め方は [architecture.md](architecture.md) §4 の `AudioTimeline`） |
 | 利用できなかった区間（`unavailableChunks`） | 「この区間の録音は使えません（保存時と内容が一致しません）」など、ファイルの状態ごとの文 |
 
 - **文字起こしの操作の区別**（基本設計 §4.4 の SC-05 の操作）: 「文字起こしを始める」は、一度も文字起こししていない `finalized` の会議から最初の実行を始める。「文字起こしを再開する」は、作り直しの保留（`rebuild_hold`）のある `transcribing` の会議**だけ**に出し、押すと保留を外し、同じ実行番号の不足したジョブを作ってから（基本設計 [transcription.md](../02-basic-design/transcription.md) §4.3）、開始条件（[transcription.md](transcription.md) §8.1）を評価して続きを実行する。新しい実行番号を作らず、押した時点では版を作らない（同じ実行を続け、全 Chunk の処理が終わって統合が成功した時点で、[transcription.md](transcription.md) §6.3 の規則で新しい版ができる）。「再文字起こし」は、既存の版から新しい実行を作り、新しい版を作る。保留のない会議には「文字起こしを再開する」を出さない
@@ -204,7 +204,7 @@
 
 | 順 | 要素 | 内容 |
 | --- | --- | --- |
-| 1 | 問題 `finalization_blocked` の 3 点 | — |
+| 1 | 問題 `finalization_blocked` の 3 点（理由が `unresolvedInterruptions` だけのときは `finalization_interruption_unresolved`。録音が欠けた・壊れたと読める文を出さない。§6） | — |
 | 2 | 確認中の表示 | 「録音を確認しています（120 件中 45 件）」と進み具合の棒（[storage.md](storage.md) §6.1） |
 | 3 | 理由の一覧 | `FinalizationBlocker` ごとに 1 行（下の表）。範囲が分かる場合は、時刻（`12:00〜12:30`）を添える |
 | 4 | 「再試行」 | 未保存の録音の保存をやり直してから、確認し直す（[storage.md](storage.md) §6.2） |
@@ -223,7 +223,7 @@
 | `unknownLengthLosses` | 「長さの分からない欠けた部分が N か所あります（録音の中断の処理中にアプリが終了したため）」 |
 | `unresolvedInterruptions` | 「長さが分からない中断が N か所あります（中断の後に録音は再開しましたが、中断の長さが記録されていません）」（UD-11。[storage.md](storage.md) §6.1） |
 
-例外確定の確認のダイアログ: 「欠けた部分は元に戻せません。欠けた部分（合計 約 N 分）を除いて確定しますか」・「確定する」・「やめる」。**欠けた部分に長さの分からないもの（範囲の分からない欠番・隔離・`unknownLengthLosses` など）が 1 つでもあれば、合計の分数（推定値）を出さず**、「欠けた部分は元に戻せません。長さの分からない欠けた部分があります。欠けた部分を除いて確定しますか」とする（長さの分かる部分だけの合計を、全体の長さのように見せない）。未保存の録音があるときは、どちらの文にも「まだ保存できていない N 件は破棄されます」を加える。長さが分からない中断（`unresolvedInterruptions`）があるときは、どちらの文にも「長さの分からない中断は、長さ不明のまま記録されます。この後の時刻は、中断の長さの分だけ実際より前の時刻で表示されます」を加える（承認で長さ「不明」の途中の空白区間を作る。[storage.md](storage.md) §6.3）。**理由が長さが分からない中断だけのときは**、欠けた部分がないので上の 2 つの文を使わず、「長さの分からない中断があります。中断は長さ不明のまま記録され、この後の時刻は、中断の長さの分だけ実際より前の時刻で表示されます。確定しますか」とする（「元に戻せません」「欠けた部分」と合計の分数を出さない）。
+例外確定の確認のダイアログ: 「欠けた部分は元に戻せません。欠けた部分（合計 約 N 分）を除いて確定しますか」・「確定する」・「やめる」。**欠けた部分に長さの分からないもの（範囲の分からない欠番・隔離・`unknownLengthLosses` など）が 1 つでもあれば、合計の分数（推定値）を出さず**、「欠けた部分は元に戻せません。長さの分からない欠けた部分があります。欠けた部分を除いて確定しますか」とする（長さの分かる部分だけの合計を、全体の長さのように見せない）。未保存の録音があるときは、どちらの文にも「まだ保存できていない N 件は破棄されます」を加える。長さが分からない中断（`unresolvedInterruptions`）があるときは、どちらの文にも「長さの分からない中断は、長さ不明のまま記録されます。この後の時刻は、中断の長さを数えていないため正確ではありません」を加える（承認で長さ「不明」の途中の空白区間を作る。[storage.md](storage.md) §6.3）。**理由が長さが分からない中断だけのときは**、欠けた部分がないので上の 2 つの文を使わず、「長さの分からない中断があります。中断は長さ不明のまま記録され、この後の時刻は、中断の長さを数えていないため正確ではありません。確定しますか」とする（「元に戻せません」「欠けた部分」と合計の分数を出さない）。
 
 ### 4.6 設定（SC-08）
 
@@ -475,6 +475,7 @@ public struct ProblemPresentation: Equatable, Sendable {
         case .recordingInterrupted, .inputLost, .chunkUnsaved, .storageExhausted, .storageCritical: .critical
         case .microphoneCloseUnconfirmed: .critical
         case .microphoneDenied, .recordingStartFailed, .audioDropped, .storageLow, .finalizationBlocked: .warning
+        case .finalizationInterruptionUnresolved: .warning
         case .unreadableMeeting, .partFilesQuarantined, .transcriptionSegmentFailed, .mergeFailed: .warning
         case .transcriptVersionRejected, .exportInsufficientSpace, .exportIntegrityWarning: .warning
         case .exportChangedDuringExport, .exportUnverifiedAudio: .warning
@@ -487,7 +488,7 @@ public struct ProblemPresentation: Equatable, Sendable {
 }
 ```
 
-- 問題は、種類（`ProblemKind`。32 種。[architecture.md](architecture.md) §8.2）と、差し込む数（あれば）だけで表す。**文字列を差し込めない**ので、エラーの説明文・パス・本文が画面に出る経路がない。
+- 問題は、種類（`ProblemKind`。33 種。[architecture.md](architecture.md) §8.2）と、差し込む数（あれば）だけで表す。**文字列を差し込めない**ので、エラーの説明文・パス・本文が画面に出る経路がない。
 - 3 点の文言は、種類ごとに String Catalog に 1 組だけ置く（鍵は `problem.{種類}.what`・`.safety`・`.action`）。画面ごとに文を組み立てない。
 - 重大度は 3 段階で、色・アイコン・文字（「お知らせ」「警告」「重要」）の 3 つで示す。録音が止まっている・失われうる状態（6 種）は最上位にする。
 - `severity(of:)` は `default` を書かない。問題の種類を足すと、重大度を決めるまでビルドが通らない。String Catalog に 3 つの鍵が揃っていることは、単体テストで確かめる（§11.1）。
@@ -508,6 +509,7 @@ public struct ProblemPresentation: Equatable, Sendable {
 | `chunk_unsaved` | 重要 | 録音を保存できていません | 直近の N 件（1 件は最長 30 秒）はまだ保存できていません。アプリが終了すると、この分は失われます | 不要なデータを削除して、空き容量を作ってください。アプリを終了しないでください |
 | `storage_exhausted` | 重要 | 保存できない状態が続いたため、録音を停止しました | 保存済みの録音は無事です。未保存の N 件は、アプリが終了すると失われます | 空き容量を作ってから「再試行」を押してください。すぐに空けられない場合は「未保存分を書き出す」で退避できます |
 | `finalization_blocked` | 警告 | 録音を確定できません | 録音の一部（N か所）が欠けているか、保存時と一致しないか、確かめられないか、まだ保存できていません。保存時と一致することを確かめた部分は無事です。それ以外の部分は失われている可能性があり、保存できていない分はアプリが終了すると失われます | 内容を確かめて「再試行」するか、欠けた部分を承知のうえで確定してください |
+| `finalization_interruption_unresolved` | 警告 | 録音を確定できません | 録音の途中に、長さが分からない中断（N か所）があります。録音の欠けや、保存時との不一致は見つかっていません。中断の長さが記録されていないため、確定すると、中断の後の時刻は正確ではなくなります | 中断の長さが不明のままでよければ、「欠けた部分を承知のうえで確定」から確定してください |
 | `unreadable_meeting` | 警告 | この会議の情報を読み込めません | 録音のファイルは、削除されずに残っています | 操作は不要です。不要であれば、この会議を削除できます |
 | `recovered_after_termination` | お知らせ | 前回、録音の途中でアプリが終了しました | 保存済みの録音は無事です。終了の直前の録音は、失われた可能性があります | 会議を開いて、内容を確かめてください |
 | `part_files_quarantined` | 警告 | 録音の一部（N 件）を復元できませんでした | 復元できなかった分は、文字起こしに使えません。ファイルは削除せずに残しています | 会議を開いて、欠けた部分を確かめてください |
@@ -949,7 +951,7 @@ nonisolated final class UpdateChain: Sendable {
 
 | 順 | テスト | 確かめること | 要件 |
 | --- | --- | --- | --- |
-| 1 | 問題の網羅 | 32 種のすべてが、重大度と 3 つの鍵を持つ。String Catalog に 96 の鍵がすべてあり、空でない。`microphone_close_unconfirmed` が最上位になる | NFR-UX-04 |
+| 1 | 問題の網羅 | 33 種のすべてが、重大度と 3 つの鍵を持つ。String Catalog に 99 の鍵がすべてあり、空でない。`microphone_close_unconfirmed` が最上位になる | NFR-UX-04 |
 | 2 | 経過時間 | スナップショットの値から式どおりになる。中断中に変わらない。書式（`0:05`・`1:02:03`） | FR-REC-06 |
 | 3 | ロック画面の値 | 状態の写像（`capturing` → `recording`、`interrupted` → `interrupted`、`rebuilding` → `switchingInput`。`rebuilding` が `recording` にならない）。録音していない状態では `nil`。値の型に文字列がない | SEC-PLT-07、NFR-UX-03 |
 | 4 | タイトルの検証 | 改行・制御文字の除去、100 文字、空白だけ | TST-SEC-06 |
@@ -1067,7 +1069,7 @@ UI テストは、差し替えた構成でアプリを起動する（[architectu
 | --- | --- | --- |
 | 各画面の配置・文言・用語の言い換え表 | SC-01〜SC-06・SC-08〜SC-11 の配置と文言を定めた（SC-07 は export.md）。内部の用語 16 個の言い換えを定めた | §3・§4 |
 | Store ごとの状態の型と、サービスから受け取る値の型 | 9 つの Store と状態の型。録音中は `RecordingSnapshot` と `RecordingStore`。古い応答は世代番号で捨てる | §5 |
-| 問題の種類の一覧と 3 点の文言 | 32 種の重大度と、3 点の文言（初版）。鍵は `problem.{種類}.{what・safety・action}` | §6 |
+| 問題の種類の一覧と 3 点の文言 | 33 種の重大度と、3 点の文言（初版）。鍵は `problem.{種類}.{what・safety・action}` | §6 |
 | 覆いを出す条件（アプリの状態のどの変化で出すか）と、キーボードの拒否の実装 | 覆いは、シーンが前面で操作中でなくなる通知で、専用のウィンドウを出す。キーボードは、アプリのデリゲートが `.keyboard` の拡張機能だけを拒否する | §7.1・§7.2 |
 | Live Activity の状態の型と更新の頻度。停止の確認の方法（確認か長押しか） | 型は `LockScreenContent`（状態と経過時間）。更新は、状態の変化では直ちに、録音中は累積サンプル数が 30 秒分進むたび（Chunk の確定・保存の成否によらない）、中断中は注入した `Scheduler` で 30 秒ごと。古くなる時刻は最後の更新の 90 秒後。停止は確認のダイアログ | §4.3・§8 |
 | Apple Intelligence の可否を OS に問い合わせる手段（SDK で確かめ、確認日と出典を添える）と、可否の 3 状態への対応づけ | FoundationModels の `SystemLanguageModel.default.availability` を `SummaryModelAvailabilityProviding` の背後で読む（iOS 27.2 SDK の宣言で確認。2026-11-27）。`.available` → 対応、`.unavailable(.deviceNotEligible)` → 非対応、`.unavailable(.appleIntelligenceNotEnabled)`・`.unavailable(.modelNotReady)`・未知の理由 → 無効 | §4.6 |
@@ -1090,7 +1092,7 @@ UI テストは、差し替えた構成でアプリを起動する（[architectu
 | 文言（§4・§6）が利用者に伝わる | 初版 | オーナーの確認。実機試験で読みにくい文を直す |
 | アプリターゲット（既定の分離が MainActor）での Store と View のビルド | 一時の Package（同じ設定）でだけ確かめた | 画面の実装 |
 | ウィジェット拡張の見た目のコード | 書いていない（ビルドしていない） | 画面の実装の最後 |
-| 2026-11-27〜30 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`・`topProblems`、§6 の `severity(of:)` の `exportAudioMissing`・`exportAudioPositionUnknown`（12-02）・`exportChangedDuringExport`（12-05）・`exportUnverifiedAudio`（12-13）、§8 の `LiveActivityPresenter` の `staleDate` と起点の維持・古い `start` を捨てる世代番号、2026-11-30 に足した `LockScreenStatus.switchingInput` と `rebuilding` の写像）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
+| 2026-11-27〜30 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`・`topProblems`、§6 の `severity(of:)` の `exportAudioMissing`・`exportAudioPositionUnknown`（12-02）・`exportChangedDuringExport`（12-05）・`exportUnverifiedAudio`（12-13）・`finalizationInterruptionUnresolved`（12-15）、§8 の `LiveActivityPresenter` の `staleDate` と起点の維持・古い `start` を捨てる世代番号、2026-11-30 に足した `LockScreenStatus.switchingInput` と `rebuilding` の写像）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
 
 ---
 

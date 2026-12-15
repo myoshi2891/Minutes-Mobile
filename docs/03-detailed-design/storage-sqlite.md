@@ -176,6 +176,7 @@ public final class SQLiteConnection {
             kind TEXT NOT NULL,
             incoming_sha256 TEXT NOT NULL CHECK (length(incoming_sha256) = 64),
             existing_sha256 TEXT CHECK (existing_sha256 IS NULL OR length(existing_sha256) = 64),
+            incoming_start_sample INTEGER CHECK (incoming_start_sample IS NULL OR incoming_start_sample >= 0),
             detected_at INTEGER NOT NULL,
             PRIMARY KEY (meeting_id, sequence_no, kind, incoming_sha256)
         ) STRICT, WITHOUT ROWID
