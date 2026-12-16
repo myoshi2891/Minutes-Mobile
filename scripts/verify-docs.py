@@ -88,8 +88,12 @@ REFERENCE_LABEL = re.compile(r"""^ {0,3}\[([^\]]+)\]:[ \t]*$""")
 REFERENCE_DESTINATION = re.compile(r"""^[ \t]*(<[^<>\n]+>|[^\s<]\S*)""")
 # 参照形式のリンクの使用（[文][ラベル] と、省略形の [ラベル][]）の文の部分。直後の「[」からのラベルは REFERENCE_LINK_LABEL で読む
 REFERENCE_LINK = re.compile(r"\[([^\]]*)\](?=\[)")
-# 参照形式のリンクのラベル（[ラベル]）。最初の「]」で終わる（CommonMark。タグを残した行で読む）
-REFERENCE_LINK_LABEL = re.compile(r"\[([^\]]*)\]")
+# 参照形式のリンクのラベルの中身（CommonMark 0.31.2 §6.3）。エスケープしていない「[」「]」を含まず、エスケープした文字（「\[」
+# 「\]」など）はラベルの文字のまま。省略形（[文][]）で文をラベルとして引くときも、この形で確かめる
+LINK_LABEL_CONTENT = re.compile(r"(?:[^\[\]\\]|\\.)*")
+# 参照形式のリンクのラベル（[ラベル]）。エスケープしていない最初の「]」で終わり、その前にエスケープしていない「[」があれば
+# ラベルにならない（CommonMark。タグを残した行で読む）
+REFERENCE_LINK_LABEL = re.compile(r"\[(" + LINK_LABEL_CONTENT.pattern + r")\]")
 # 短縮形の参照のリンク（[ラベル]）。直後に「[」「(」が続くもの（ほかの形のリンク）・「]」の直後のもの（[文][ラベル] の後半）・
 # エスケープした「[」・脚注（[^1]）は除く
 SHORTCUT_LINK = re.compile(r"(?<![\\\]])\[(?!\^)([^\[\]]+)\](?![\[(])")
@@ -1584,7 +1588,12 @@ class Checker:
                     text_part = label_at(found, 1)
                     # 定義のないラベルはリンクにならない（GFM でもそのまま文字として表示される）。その場合は次の「[」から
                     # 読み直す（[foo][bar][baz] の [bar] が未定義でも、後ろの [bar][baz] を参照として確かめる）
-                    target = definitions.get(reference_label(labelled.group(1) or text_part)) if labelled else None
+                    # 省略形（[文][]）は文をラベルとして引くので、引く前に文もラベルの形か確かめる（「[a [b][]」の文は
+                    # エスケープしていない「[」を含むのでラベルにならない）。完全形のラベルは REFERENCE_LINK_LABEL が同じ形で読む
+                    label = labelled.group(1) if labelled else None
+                    if label == "":
+                        label = text_part if LINK_LABEL_CONTENT.fullmatch(text_part) else None
+                    target = definitions.get(reference_label(label)) if label is not None else None
                     if labelled is None or target is None:
                         following = line.find("[", found.start() + 1)
                         position = following if following != -1 else len(line)
