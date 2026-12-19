@@ -5,9 +5,9 @@
 | 版 | 1.0（初版・実装前） |
 | 作成日 | 2026-11-29（[storage.md](storage.md) §4.2 から移した） |
 | 満たす要件 ID | SEC-INP-03、SEC-LOG-04、NFR-MNT-05、INV-10、FR-SAV-03、INV-05 |
-| 位置づけ | [storage.md](storage.md) の分冊。本文が 2,000 行の上限（[../README.md](../README.md) §2）を超えないよう、SQLite のラッパー（§1）と移行 1 の表（§2。2026-11-29 に storage.md §3.3 から移した）と Chunk の登録の取引（§3。2026-12-12 に storage.md §4.4 から移した）のコード片だけを置く。設計の説明（決めたこと・結果コードの写像）・セキュリティ・テスト観点・申し送りの解決は本冊にある |
+| 位置づけ | [storage.md](storage.md) の分冊。本文が 2,000 行の上限（[../README.md](../README.md) §2）を超えないよう、SQLite のラッパー（§1）と移行 1 の表（§2。2026-11-29 に storage.md §3.3 から移した）と Chunk の登録の取引（§3。2026-12-12 に storage.md §4.4 から移した）と接続と移行（§4。2026-12-13 に storage.md §3.4 から移した）のコード片だけを置く。設計の説明（決めたこと・結果コードの写像）・セキュリティ・テスト観点・申し送りの解決は本冊にある |
 
-**コード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（[storage.md](storage.md) §12.3）。本書へ移したときに中身は変えていない（§3 も同じ。§3 のうちビルドしていない部分は storage.md §15 の表にある）。2026-11-29 に、開くときの PRAGMA を `synchronous = FULL`・`fullfsync = ON` に変えた（storage.md §3.4。この変更はビルドしていない）。実ファイルはまだないので、照合の印（`<!-- file: -->`）は付けていない。実装の作業で印を付ける（[README.md](README.md) §3）。
+**コード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（[storage.md](storage.md) §12.3）。本書へ移したときに中身は変えていない（§3・§4 も同じ。§3 のうちビルドしていない部分は storage.md §15 の表にある）。2026-11-29 に、開くときの PRAGMA を `synchronous = FULL`・`fullfsync = ON` に変えた（storage.md §3.4。この変更はビルドしていない）。実ファイルはまだないので、照合の印（`<!-- file: -->`）は付けていない。実装の作業で印を付ける（[README.md](README.md) §3）。
 
 ---
 
@@ -176,6 +176,7 @@ public final class SQLiteConnection {
             kind TEXT NOT NULL,
             incoming_sha256 TEXT NOT NULL CHECK (length(incoming_sha256) = 64),
             existing_sha256 TEXT CHECK (existing_sha256 IS NULL OR length(existing_sha256) = 64),
+            incoming_start_sample INTEGER CHECK (incoming_start_sample IS NULL OR incoming_start_sample >= 0),
             detected_at INTEGER NOT NULL,
             PRIMARY KEY (meeting_id, sequence_no, kind, incoming_sha256)
         ) STRICT, WITHOUT ROWID
@@ -231,6 +232,7 @@ public final class SQLiteConnection {
             sequence_no INTEGER NOT NULL CHECK (sequence_no BETWEEN 0 AND 999999),
             range_start INTEGER CHECK (range_start >= 0),
             range_count INTEGER CHECK (range_count >= 0),
+            position INTEGER CHECK (position >= 0),
             PRIMARY KEY (meeting_id, entry_no)
         ) STRICT, WITHOUT ROWID
         """,
@@ -364,4 +366,66 @@ public final class SQLiteConnection {
             "DELETE FROM unsaved_chunks WHERE meeting_id = ?1 AND sequence_no = ?2", key, stage: .register,
         )
     }
+```
+
+---
+
+## 4. 接続と移行（`Migrator`）
+
+満たす要件: NFR-MNT-05、INV-10 ／ 決定: BD-STO-01・02
+
+説明（版の記録・番号・適用・移行の前の複製・知らない新しい版）は [storage.md](storage.md) §3.4。2026-12-13 に本冊の §3.4 から移した（中身は変えていない）。
+
+```swift
+public enum Migrator {
+    /// アプリが知っている最新の版
+    public static var latestVersion: Int {
+        Schema.migrations.map(\.version).max() ?? 0
+    }
+
+    /// 適用済みの最大の番号。schema_version の表がなければ作る
+    public static func currentVersion(of connection: SQLiteConnection) throws(StorageFailure) -> Int {
+        try connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS schema_version (
+                version INTEGER PRIMARY KEY CHECK (version >= 1),
+                applied_at INTEGER NOT NULL
+            ) STRICT
+            """,
+            stage: .migrate,
+        )
+        let rows = try connection.query("SELECT COALESCE(MAX(version), 0) FROM schema_version", stage: .migrate)
+        return Int(rows.first?.first?.integerValue ?? 0)
+    }
+
+    /// 未適用の移行を番号順に、1 つの移行を 1 取引で適用する。適用した番号を返す。
+    /// backup は、既存の DB（版が 1 以上）に移行を当てる直前に 1 回だけ呼ぶ（複製を 1 世代残す。NFR-MNT-05）。
+    /// DB の版がアプリの知る最新より新しければ databaseCorrupt を返す（呼び出し側が退避して作り直す）
+    public static func migrate(
+        _ connection: SQLiteConnection,
+        now: Timestamp,
+        backup: () throws(StorageFailure) -> Void,
+    ) throws(StorageFailure) -> [Int] {
+        let current = try currentVersion(of: connection)
+        guard current <= latestVersion else { throw StorageFailure(kind: .databaseCorrupt, stage: .migrate) }
+        let pending = Schema.migrations.filter { $0.version > current }.sorted { $0.version < $1.version }
+        guard !pending.isEmpty else { return [] }
+        if current > 0 {
+            try backup()
+        }
+        for migration in pending {
+            try connection.transaction { () throws(StorageFailure) in
+                for statement in migration.statements {
+                    try connection.execute(statement, stage: .migrate)
+                }
+                try connection.execute(
+                    "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2)",
+                    [.integer(Int64(migration.version)), .integer(now.milliseconds)],
+                    stage: .migrate,
+                )
+            }
+        }
+        return pending.map(\.version)
+    }
+}
 ```
