@@ -1591,13 +1591,22 @@ class Checker:
                 def label_at(found: "re.Match[str]", group: int) -> str:
                     return original[found.start(group):found.end(group)]
 
+                def shortcut_target(found: "re.Match[str]") -> Optional[str]:
+                    """短縮形の参照の形（SHORTCUT_LINK の一致）のラベルで定義を引く。形はタグを空白にした行で見つけるので、タグを
+                    残した行から取り出したラベルは、タグの属性の中の「[」「]」を含みうる。エスケープしていない「[」「]」を含むものは
+                    ラベルにならない（CommonMark 0.31.2 §6.3）ので引かない（エスケープした括弧とタグの文字はラベルの文字のまま）。"""
+                    label = label_at(found, 1)
+                    if not LINK_LABEL_CONTENT.fullmatch(label):
+                        return None
+                    return definitions.get(reference_label(label))
+
                 def adjacent_shortcut(at: int) -> int:
                     """at から始まる「[ラベル]」（後ろに「[」「(」が続かないもの）を短縮形の参照として確かめ、読み終えた位置を返す。
                     SHORTCUT_LINK の繰り返しは「]」の直後の「[」を除くので、「]」の直後の短縮形の参照はここで確かめる。"""
                     adjacent = SHORTCUT_LINK.match(line, at)
                     if adjacent is None:
                         return at
-                    shortcut = definitions.get(reference_label(label_at(adjacent, 1)))
+                    shortcut = shortcut_target(adjacent)
                     if shortcut is not None:
                         targets.append(shortcut)
                     return adjacent.end()
@@ -1640,7 +1649,7 @@ class Checker:
                     start = shortcut_found.start()
                     if escaped(line, start) or (start > 0 and line[start - 1] == "]" and not escaped(line, start - 1)):
                         continue
-                    target = definitions.get(reference_label(label_at(shortcut_found, 1)))
+                    target = shortcut_target(shortcut_found)
                     if target is not None:
                         targets.append(target)
                 for target in targets:
