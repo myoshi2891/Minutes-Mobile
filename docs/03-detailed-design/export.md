@@ -692,8 +692,9 @@ public struct ExportManifest: Equatable, Sendable, Codable {
 
     /// 長さの分からない欠落のうち、失われた Chunk の連番を持たないもの（割り込みの排出の途中で失われた可能性のある音声。
     /// storage.md §3.1 の UnknownLengthLossRecord）。記録の followingSequence は直後に残る Chunk なので、omissions に入れない。
-    /// position は記録の position（欠落を置いた位置。救済・登録した後の音声の末尾。例外確定した会議では lossRecord の
-    /// interruption_drain の項目の LossEntry.position。storage.md §3.1）。長さの欄を持たない（記録されておらず、推定しない）
+    /// position は記録の position（欠落を置いた位置。救済・登録した後の音声の末尾で、起動時の復旧のⓑで記録を残した場合は待つ
+    /// 再構築の空白区間の位置より前に始まる音声の末尾。例外確定した会議では lossRecord の interruption_drain の項目の
+    /// LossEntry.position。storage.md §3.1・§9）。長さの欄を持たない（記録されておらず、推定しない）
     public struct UnknownLengthLoss: Equatable, Sendable, Codable {
         public enum Reason: String, Sendable, CaseIterable, Codable, LogSymbolSource {
             case interruptionDrain = "interruption_drain"
@@ -811,7 +812,7 @@ public struct ExportManifest: Equatable, Sendable, Codable {
 | `stop` | 停止の記録: 停止理由（`StopReason` の rawValue: `manual`・`interruption_unresumed`・`no_input`・`disk_full`・`write_failed`・`terminated`。[architecture.md](architecture.md) §5）と検出時刻（UTC の経過ミリ秒）。書き出しの開始時のスナップショットの会議のメタデータ（§3.4 の `ExportSnapshot.metadata` の停止の記録。保存の actor のメモリ上の状態で、`meeting.json` の `stop` と同じ値）から写す。停止を記録していなければ `null`。実機試験（TST-DEV-05・06、DV-INT-12）は停止理由をこの欄から読む（[device-test-design.md](../04-test-records/device-test-design.md) §4） |
 | `chunks` | 入れた Chunk ごとに、連番・開始サンプル・サンプル数・保存時の SHA-256・検証の結果（手順 5 の結果。`verified`・`hash_mismatch`・`unverified`）・途中で変わったかの印（`changedDuringExport`。常に書く）。WAV は連番で対応する（`mic/{連番}.wav`）。**位置の分からない録音**（§2 の例外）は開始サンプルが `null` で、保存時のハッシュの記録を読めなければ SHA-256 も `null`・検証の結果は `unverified` になる。開始サンプルが分かっている Chunk は、常に数値である（ハッシュの記録がない・読めず、含めると選んだものは `sha256` `null`・`unverified`）。検証の後に中身が変わった Chunk（§3.1）は `changedDuringExport` が `true` で、検証の結果は手順 5 のまま（`unverified` などを書き換えない）、`exportedSHA256` は ZIP に入れたバイト列の値である。位置の分からない録音のサンプル数は `totalSamples` に数えず、`totalSamplesIsPartial` を `true` にする |
 | `omissions` | 入れていない区間ごとに、連番の範囲（`firstSequenceNo`・`lastSequenceNo`。1 つなら同じ値）・全体の開始サンプル・全体のサンプル数（分からなければ `null`）・連番ごとの理由（`reasons`。連番の順で、件数は範囲の連番の数。欠番・ファイル欠損・不正なヘッダ・隔離・失われた未保存・メモリ上の未保存・検証できないので含めなかった）。欠ける連番が続き、各連番の位置と長さが決まらない場合は、全体を 1 項目にする（基本設計 §2 の③。例: 連番 5〜7 が隔離・欠番・隔離なら、`firstSequenceNo` 5・`lastSequenceNo` 7・`reasons` `["quarantined", "missing_sequence", "quarantined"]`）。長さの分からない欠落 `interruption_drain` は入れない（失われた Chunk の連番がないため。`unknownLengthLosses`） |
-| `unknownLengthLosses` | 失われた Chunk の連番を持たない長さの分からない欠落（`interruption_drain`。基本設計 §2）。欠落を置いた位置（記録の `position`。救済・登録した後の音声の末尾で、再構築の空白区間に関連付けた場合はその空白区間の位置とは限らない。例外確定した会議では、記録を移した `lossRecord` の `interruption_drain` の項目の `position`（[storage.md](storage.md) §3.1 の `LossEntry.position`）から写す）と理由だけ。長さと連番の欄はない（記録の `followingSequence` は直後に残る Chunk で、その Chunk は `chunks` に載る）。1 件でもあれば `totalSamplesIsPartial` を `true` にする。なければ空の配列。2026-12-12 に足した欄で、目録の実装はまだないので、形式の版は上げずに版 1 の定義を変えた |
+| `unknownLengthLosses` | 失われた Chunk の連番を持たない長さの分からない欠落（`interruption_drain`。基本設計 §2）。欠落を置いた位置（記録の `position`。救済・登録した後の音声の末尾で、再構築の空白区間に関連付けた場合はその空白区間の位置とは限らない。起動時の復旧のⓑで記録を残した場合は、待つ再構築の空白区間の位置より前に始まる音声の末尾で、再開の後の音声の後ろではない（[storage.md](storage.md) §9 の照合 g）。例外確定した会議では、記録を移した `lossRecord` の `interruption_drain` の項目の `position`（[storage.md](storage.md) §3.1 の `LossEntry.position`）から写す）と理由だけ。長さと連番の欄はない（記録の `followingSequence` は直後に残る Chunk で、その Chunk は `chunks` に載る）。1 件でもあれば `totalSamplesIsPartial` を `true` にする。なければ空の配列。2026-12-12 に足した欄で、目録の実装はまだないので、形式の版は上げずに版 1 の定義を変えた |
 | `gaps` | 空白区間（位置・長さ・理由・開始日時。閉じた時刻が届いた時刻による上限かの印 `endIsArrivalBound`。真なら長さは上限で、直後の音声と時間軸の上で重なりうる。[recording.md](recording.md) §4.1）。再構築の空白区間に割り込みを関連付けていれば、その割り込みの識別子・理由・事象時刻（`interruptionId`・`interruptionReason`・`interruptionEventAt`。空白区間の理由と開始は再構築のもの）。関連付けの途中の記録も、スナップショットで同じ形にして入れる（§3.4） |
 | `unresolvedInterruptions` | 解消していない割り込みの記録（基本設計 §2。確定待ちの会議で、空白区間に置き換えないまま残した記録）。位置（排出の完了の位置。印のない記録は `null`）・事象時刻・理由。長さの欄はない（記録されておらず、推定しない）。`gaps` に入れない（長さを補った空白区間を作らない）。この位置より後の音声の会議時刻は、目録からは決まらない。対応する空白区間がスナップショットの `gaps` にある記録は、その空白区間で表すので入れない（待つ再構築の空白区間が開いたままの記録（[recording.md](recording.md) §5.4 のⓑで残したもの）は入れる。その空白区間は `gaps` に長さ `null` のまま入る）。なければ空の配列。2026-12-12 に足した欄で、目録の実装はまだないので、形式の版は上げずに版 1 の定義を変えた |
 | `routes` | 入力経路の履歴（種別・sample rate・チャンネル数・理由）。機器の名前は、アプリが記録していないので入らない |
@@ -1066,7 +1067,7 @@ public enum TranscriptLine {
 
 | 行の種類 | もとになる項目 | テキストの行 |
 | --- | --- | --- |
-| 冒頭 | タイトル、開始日時、長さ、エンジンの情報、版 | 1 行目にタイトル、2 行目に「開始: … ／ 長さ: … ／ エンジン: … ／ 版: N」、3 行目は空。解消していない割り込みの記録があれば、「長さ」に下の「解消していない割り込み」の行の添え書きを付ける |
+| 冒頭 | タイトル、開始日時、長さ、エンジンの情報、版、`gaps` | 1 行目にタイトル、2 行目に「開始: … ／ 長さ: … ／ エンジン: … ／ 版: N」、3 行目は空。「長さ」の値は既知の分だけで、`gaps` に長さが `null` の空白区間があれば、値の直後に添え書きを付ける（基本設計 §8）: 後に音声がある途中の空白区間（下の「空白区間」の行で「この後の時刻は、中断の長さを数えていないため正確ではありません」を付けるもの。長さが分からない中断を承認して作ったもの）が 1 つでもあれば `（途中の中断の長さは不明）`、後に音声がない末尾の空白区間が 1 つでもあれば `（末尾の中断の長さは不明）` を、それぞれ 1 回だけ、この順に付ける（空白区間の数によらない）。**この 2 つは `gaps` の空白区間だけから決め、解消していない割り込みの記録・`lossRecord`・欠落の概要の行の有無によらない**（承認で記録を除いた後の会議も、空白区間から添え書きが付く）。解消していない割り込みの記録があれば、下の「解消していない割り込み」の行の添え書きを、この 2 つの後ろに付ける。長さが `null` の空白区間も記録もない会議では、添え書きを付けない（それまでと同じ行） |
 | 欠落の概要（例外確定の会議） | `lossRecord` | 「この会議は、録音の一部（N か所）が欠けた状態で確定しています」。`lossRecord` の項目がなく、長さが分からない中断だけを承認した会議（UD-11。長さが `null` の途中の空白区間がある）では、この行の代わりに「この会議は、長さの分からない中断を含めて確定しています。中断の後の時刻は、中断の長さを数えていないため正確ではありません」 |
 | セグメント | `segments` | `[HH:MM:SS] 本文` |
 | 空白区間 | `gaps` | `[HH:MM:SS] （録音が中断していました。約 N 分。連結した録音では HH:MM:SS の位置）`。印 `endIsArrivalBound` のある空白区間は「約 N 分（最大）。この後の時刻は、実際より遅れていることがあります」とする（長さとその後の会議時刻を正確な時刻として示さない）。長さが `null` の空白区間は「約 N 分」の代わりに「中断の長さは不明」とし、後に音声がある途中の空白区間（長さが分からない中断を承認して作ったもの。[recording.md](recording.md) §5.4 のⓓ-2、UD-11）では「中断の長さは不明。この後の時刻は、中断の長さを数えていないため正確ではありません」とする（その後の会議時刻を正確な時刻として示さない） |
@@ -1131,7 +1132,7 @@ public enum TranscriptLine {
 | 2 | ZIP の上限 | 4 GiB 以上・65,535 件以上を拒否すること | FR-EXP-01 |
 | 3 | ファイル名 | `../`・`/`・制御文字・Windows で使えない記号・先頭のドット・予約名・非常に長いタイトル・絵文字・空文字 | TST-SEC-06 |
 | 4 | 連結の計画 | 欠番の無音、一部だけ救済した Chunk の残りの無音、末尾の未保存、空の会議。長さの分からない欠落と範囲の重なりの拒否 | FR-EXP-01 |
-| 5 | 文字起こしの行 | 行頭の時刻の書式、Markdown のエスケープ（`&amp;`・`&#38;` のような実体参照に似た文字列が `\&amp;` になり、表示で文字どおりに残ること。結合文字の続く記号（「*」+ U+0308 など）も、記号の前にバックスラッシュが入ること）。空白区間・失敗区間・例外確定を含む版から、期待どおりの行ができること | FR-EXP-02 |
+| 5 | 文字起こしの行 | 行頭の時刻の書式、Markdown のエスケープ（`&amp;`・`&#38;` のような実体参照に似た文字列が `\&amp;` になり、表示で文字どおりに残ること。結合文字の続く記号（「*」+ U+0308 など）も、記号の前にバックスラッシュが入ること）。空白区間・失敗区間・例外確定を含む版から、期待どおりの行ができること。冒頭の「長さ」の添え書き（§8 の「冒頭」の行）: 長さが分からない中断だけを承認した会議（`lossRecord` の項目も解消していない割り込みの記録もなく、長さが `null` の途中の空白区間がある）で `（途中の中断の長さは不明）` が 1 回だけ付き、末尾の長さ `null` の空白区間だけの会議で `（末尾の中断の長さは不明）` が付き、両方と解消していない割り込みの記録がある会議で、途中・末尾・記録の添え書きの順に 1 回ずつ付くこと（テキストと Markdown の両方）。長さが `null` の空白区間も記録もない会議は、添え書きのない、それまでと同じバイト列になること | FR-EXP-02 |
 | 6 | WAV のバイト列 | メモリ上の PCM から作った WAV が、ヘッダの検証に通ること | FR-EXP-04 |
 | 7 | CRC-32 | 既知の値（`123456789` → `CBF43926`） | FR-EXP-01 |
 | 8 | アーカイブの書き込み（結合） | 同じ入力から同じバイト列になること。OS の標準機能で展開でき、各ファイルの内容が元と一致すること | FR-EXP-01 |
