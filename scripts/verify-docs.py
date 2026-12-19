@@ -86,17 +86,19 @@ REFERENCE_DEFINITION = re.compile(r"""^ {0,3}\[([^\]]+)\]:\s*(<[^<>\n]+>|\S+)"""
 # 定義のラベルだけの行と、次の行に書いたリンク先（CommonMark。リンク先の後はタイトルだけを書ける）
 REFERENCE_LABEL = re.compile(r"""^ {0,3}\[([^\]]+)\]:[ \t]*$""")
 REFERENCE_DESTINATION = re.compile(r"""^[ \t]*(<[^<>\n]+>|[^\s<]\S*)""")
-# 参照形式のリンクの使用（[文][ラベル] と、省略形の [ラベル][]）の文の部分。直後の「[」からのラベルは REFERENCE_LINK_LABEL で読む
-REFERENCE_LINK = re.compile(r"\[([^\]]*)\](?=\[)")
+# 参照形式のリンクの使用（[文][ラベル] と、省略形の [ラベル][]）の文の部分。直後の「[」からのラベルは REFERENCE_LINK_LABEL で読む。
+# 文はエスケープしていない最初の「]」で閉じる（「\]」は文の文字のまま、「\\]」は「\」の後の「]」で閉じる）。開く「[」がエスケープ
+# されていないこと（直前のバックスラッシュが偶数個）は、固定長の後読みでは数えられないので、見つけた後に escaped で確かめる
+REFERENCE_LINK = re.compile(r"\[((?:[^\]\\]|\\.)*)\](?=\[)")
 # 参照形式のリンクのラベルの中身（CommonMark 0.31.2 §6.3）。エスケープしていない「[」「]」を含まず、エスケープした文字（「\[」
 # 「\]」など）はラベルの文字のまま。省略形（[文][]）で文をラベルとして引くときも、この形で確かめる
 LINK_LABEL_CONTENT = re.compile(r"(?:[^\[\]\\]|\\.)*")
 # 参照形式のリンクのラベル（[ラベル]）。エスケープしていない最初の「]」で終わり、その前にエスケープしていない「[」があれば
 # ラベルにならない（CommonMark。タグを残した行で読む）
 REFERENCE_LINK_LABEL = re.compile(r"\[(" + LINK_LABEL_CONTENT.pattern + r")\]")
-# 短縮形の参照のリンク（[ラベル]）。直後に「[」「(」が続くもの（ほかの形のリンク）・「]」の直後のもの（[文][ラベル] の後半）・
-# エスケープした「[」・脚注（[^1]）は除く
-SHORTCUT_LINK = re.compile(r"(?<![\\\]])\[(?!\^)([^\[\]]+)\](?![\[(])")
+# 短縮形の参照のリンク（[ラベル]）。直後に「[」「(」が続くもの（ほかの形のリンク）・脚注（[^1]）は除く。エスケープした「[」と、
+# エスケープしていない「]」の直後のもの（[文][ラベル] の後半）は、直前のバックスラッシュの数を数えて呼び出し側で除く
+SHORTCUT_LINK = re.compile(r"\[(?!\^)([^\[\]]+)\](?![\[(])")
 # インラインのコード（`…`・``…``。開始と同じ長さのバッククォートで閉じる）。中のリンクの書き方はリンクにならない
 CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 # 逆引用符の連続（インラインのコードの区切りの候補。mask_code_spans が使う）
@@ -1023,6 +1025,15 @@ def reference_label(label: str) -> str:
     return " ".join(label.split()).casefold()
 
 
+def escaped(text: str, index: int) -> bool:
+    """text[index] の直前に続くバックスラッシュが奇数個なら、その文字はエスケープされている（CommonMark §2.4。偶数個なら
+    バックスラッシュどうしがエスケープし合い、その文字は区切りのまま）。"""
+    start = index
+    while start > 0 and text[start - 1] == "\\":
+        start -= 1
+    return (index - start) % 2 == 1
+
+
 def section_lead(body: List[str]) -> str:
     """節（「## 」）の冒頭の行（空行を除く最初の行）を返す。節が小節（「### 」）から始まる場合も小節の行で代えず、
     小節の見出しの行を返す（親の節は自身の「満たす要件:」を持つ。小節の「満たす要件:」は網羅の集計にだけ数える）。
@@ -1578,11 +1589,30 @@ class Checker:
 
                 def label_at(found: "re.Match[str]", group: int) -> str:
                     return original[found.start(group):found.end(group)]
+
+                def adjacent_shortcut(at: int) -> int:
+                    """at から始まる「[ラベル]」（後ろに「[」「(」が続かないもの）を短縮形の参照として確かめ、読み終えた位置を返す。
+                    SHORTCUT_LINK の繰り返しは「]」の直後の「[」を除くので、「]」の直後の短縮形の参照はここで確かめる。"""
+                    adjacent = SHORTCUT_LINK.match(line, at)
+                    if adjacent is None:
+                        return at
+                    shortcut = definitions.get(reference_label(label_at(adjacent, 1)))
+                    if shortcut is not None:
+                        targets.append(shortcut)
+                    return adjacent.end()
                 position = 0
                 while True:
                     found = REFERENCE_LINK.search(line, position)
                     if found is None:
                         break
+                    # エスケープした「[」（直前のバックスラッシュが奇数個）は文を開かないので、次の文字から読み直す（定義を引かない）。
+                    # 文の形の中にエスケープしていない「[」がなければ、閉じる「]」も対になる「[」がなく文字のままなので、直後の
+                    # 「[ラベル]」は短縮形の参照になりうる（「\[a][b]」の [b]）
+                    if escaped(line, found.start()):
+                        if LINK_LABEL_CONTENT.fullmatch(found.group(1)):
+                            adjacent_shortcut(found.end())
+                        position = found.start() + 1
+                        continue
                     # ラベルは文の直後の「[」から、タグを残した行で最初の「]」まで（タグを空白にした行では、タグの中の「]」が隠れる）
                     labelled = REFERENCE_LINK_LABEL.match(original, found.end())
                     text_part = label_at(found, 1)
@@ -1599,17 +1629,16 @@ class Checker:
                         position = following if following != -1 else len(line)
                         continue
                     targets.append(target)
-                    position = labelled.end()
-                    # 直後に続く「[ラベル]」（後ろに「[」「(」が続かないもの）は短縮形の参照になりうる。SHORTCUT_LINK は「]」の
-                    # 直後の「[」を除くので、ここで確かめる（後ろに「[」が続くものは、次の繰り返しが参照として読む）
-                    adjacent = re.compile(r"\[(?!\^)([^\[\]]+)\](?![\[(])").match(line, position)
-                    if adjacent is not None:
-                        shortcut = definitions.get(reference_label(label_at(adjacent, 1)))
-                        if shortcut is not None:
-                            targets.append(shortcut)
-                        position = adjacent.end()
-                # 定義のないラベルはリンクにならない（定義の行は上で読み飛ばした）
+                    # 直後に続く「[ラベル]」（後ろに「[」「(」が続かないもの）は短縮形の参照になりうる（後ろに「[」が続くものは、
+                    # 次の繰り返しが参照として読む）
+                    position = adjacent_shortcut(labelled.end())
+                # 定義のないラベルはリンクにならない（定義の行は上で読み飛ばした）。エスケープした「[」と、エスケープしていない
+                # 「]」の直後の「[」（[文][ラベル] の後半。対になる「[」のない「]」の後は上の繰り返しが確かめる）は除く。
+                # エスケープした「]」は文を閉じないので、その直後の「[ラベル]」は短縮形の参照になりうる（「[a\][b]」の [b]）
                 for shortcut_found in SHORTCUT_LINK.finditer(line):
+                    start = shortcut_found.start()
+                    if escaped(line, start) or (start > 0 and line[start - 1] == "]" and not escaped(line, start - 1)):
+                        continue
                     target = definitions.get(reference_label(label_at(shortcut_found, 1)))
                     if target is not None:
                         targets.append(target)
