@@ -8512,6 +8512,13 @@ def run_docs_cases() -> None:
         ("文の中の偶数個のバックスラッシュの後の「]」の参照", "[例\\\\][a]\n\n[a]: missing.md", "missing.md"),
         ("エスケープした「[」の後の短縮形の参照", "\\[例][a]\n\n[a]: missing.md", "missing.md"),
         ("文の中のエスケープした「]」の後の短縮形の参照", "[例\\][a]\n\n[a]: missing.md", "missing.md"),
+        # 短縮形の参照から除くのは、成立した参照の閉じる「]」の直後の「[ラベル]」だけ。それ以外のエスケープしていない「]」
+        # （対になる「[」のない「]」・短縮形の参照の後の「]」・タグの形の中で終わったラベルの後の「]」）の直後は短縮形の参照になる。
+        # タグの形の中で終わったラベルの後は、タグの後から読み直して別の短縮形の参照を確かめる
+        ("対になる「[」のない「]」の直後の短縮形の参照", "例][a]\n\n[a]: missing.md", "missing.md"),
+        ("短縮形の参照の後の「]」の直後の短縮形の参照", "[c]][a]\n\n[c]: ../README.md\n[a]: missing.md", "missing.md"),
+        ("タグの形の中で終わったラベルの後の「]」の直後の短縮形の参照",
+         '[例][c <b title="]">x</b>][a]\n\n[c <b title="]: ../README.md\n[a]: missing.md', "missing.md"),
         # 短縮形の参照のラベルも、エスケープした「[」をラベルの文字のまま読む（CommonMark 0.31.2 §6.3）。単独の走査と、参照・
         # エスケープした「[」の直後の走査の両方で確かめる。開く「[」がエスケープしてあれば、これまでどおり参照にしない
         ("短縮形の参照のラベルの中のエスケープした「[」", "[a \\[b]\n\n[a \\[b]: missing.md", "missing.md"),
@@ -8609,6 +8616,20 @@ def run_docs_cases() -> None:
     code, output = run([str(SCRIPTS / "verify-docs.py"), "--root", str(directory)])
     if f"{basic}:{line}: リンクの先がない: missing.md" not in output or output.count("missing.md") != 1:
         failures.append(f"docs: 行をまたぐリンクの診断の行が違う\n{output.strip()}")
+    # 参照のリンクは 1 か所につき 1 回だけ確かめる（成立した参照のラベルを短縮形として数え直さず、参照の直後・エスケープした
+    # 「[」の後の短縮形を 2 つの走査で重ねて確かめない）。診断の重複は終了コードと文字列では区別できないので、数を数える
+    for label, text in (
+        ("参照のラベル", "[例][a]"),
+        ("参照の直後の短縮形", "[例][c][a]\n\n[c]: ../README.md"),
+        ("エスケープした「[」の後の短縮形", "\\[例][a]"),
+    ):
+        directory = docs_case(f"参照のリンクの診断の数の準備: {label}", 1, "missing.md", basic,
+                              "[要件](../01-requirements/requirements.md)",
+                              f"[要件](../01-requirements/requirements.md)\n\n{text}\n\n[a]: missing.md")
+        count += 1
+        code, output = run([str(SCRIPTS / "verify-docs.py"), "--root", str(directory)])
+        if code != 1 or output.count("リンクの先がない: missing.md") != 1:
+            failures.append(f"docs: 参照のリンクの診断が 1 回でない: {label}\n{output.strip()}")
     # コード片の印のパスは空白を含んでよい。照合と書き直しの両方で読み、起点の外・パスのない印は不備として報告する
     spaced = {"scripts/with space.sh": "echo spaced\n"}
     file_marker = "<!-- file: scripts/sample.sh -->"
