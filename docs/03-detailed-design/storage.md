@@ -453,7 +453,7 @@ public struct MeetingDocument: Equatable, Sendable, Codable {
     public struct LossEntry: Equatable, Sendable, Codable {
         public var kind: LossKind
         public var sequenceNo: ChunkSequence
-        /// 範囲が分かる場合だけ（未保存の記録に元の範囲がある場合）
+        /// 範囲が分かる場合だけ（未保存の記録に元の範囲がある場合。ただし同じ連番の WAV の開始位置が不明なら null。§6.2）
         public var range: SampleRange?
         /// 長さが不明な欠落（interruption_drain）を置いた位置（UnknownLengthLossRecord.position を写す。書き出しの目録の
         /// unknownLengthLosses の元。export.md §4.2）。ほかの種類は null
@@ -1381,7 +1381,7 @@ Barrier は純粋関数で、I/O を持たない。入力（`ChunkInspection` �
 
 - 検査の結果は、行の `file_state` に書き戻す（次の表示と、文字起こしの対象の判定に使う）。ファイルと記録は変えない。
 - 欠番は、連番 0 から「行の最大の連番」と「失われた未保存の連番」の大きい方までを数え、行がなく、失われた未保存としても記録されていない連番とする。失われた末尾の Chunk は、欠番ではなく「失われた未保存」（`lostUnsaved`）として不成立になる（後に Chunk がないので、欠番では検出できないため。基本設計 §5.1）。
-- `unsavedInMemory` は、`RecordingService` がメモリに保持している未保存の Chunk の数である。`lostUnsaved` は、起動時の照合で「失われた」と判定した未保存の記録の連番である（§9）。**範囲の不整合は、ファイルの検査では解消しない。** 残した未保存の記録と登録した WAV の範囲を `UnsavedReconcile.compare` で比べて `inconsistent` になった連番（§9 の未保存の記録の手順 3）は、`MeetingStore` が Barrier を呼ぶたびに記録から求め直し、上の表の検査でヘッダが正しくハッシュが一致しても（順 6 の `present`）、その連番の `ChunkInspection` を `invalid` にして渡し、`file_state` にも `invalid` を書き戻す。Barrier は `invalidHeaders` で不成立になる（記録の不整合は、ファイルの中身からは分からないため）。
+- `unsavedInMemory` は、`RecordingService` がメモリに保持している未保存の Chunk の数である。`lostUnsaved` は、起動時の照合で「失われた」と判定した未保存の記録の連番である（§9。`UnsavedReconcile` の `lost` と、`unrecovered` が 0 より大きい `positionUnverified`。開始位置が不明な WAV のサンプルは含めない）。**範囲の不整合は、ファイルの検査では解消しない。** 残した未保存の記録と登録した WAV の範囲を `UnsavedReconcile.compare` で比べて `inconsistent` になった連番（§9 の未保存の記録の手順 3）は、`MeetingStore` が Barrier を呼ぶたびに記録から求め直し、上の表の検査でヘッダが正しくハッシュが一致しても（順 6 の `present`）、その連番の `ChunkInspection` を `invalid` にして渡し、`file_state` にも `invalid` を書き戻す。Barrier は `invalidHeaders` で不成立になる（記録の不整合は、ファイルの中身からは分からないため）。
 - `sealing` は、確定（`.part` への追記の完了・ヘッダ・SHA-256・rename・登録）を始めたが、登録も未保存としての保持もまだの Chunk の連番である。`MeetingStore` が、未保存の件数と同じ問い合わせで同じ状態から読み、未保存の記録（メモリ上の保持を含む）のある連番を除いて渡す（Barrier は未保存を件数でしか受け取らないため）。行も未保存の記録もない連番は `sealingInProgress` で不成立になり、欠番には数えない（基本設計 §5.1）。
 - `unknownLengthLosses` は、保存の actor の状態にある長さが不明な欠落の記録（§3.1 の `unknownLengthLosses`。照合の g が作る）である。保存済みの Chunk が欠番なく続き、未保存・隔離の Chunk がなくても、記録が 1 件でもあれば `unknownLengthLosses` で不成立になる（欠落を承知した確定まで）。
 - `unresolvedInterruptions` は、保存の actor の状態で「長さが分からない中断」とした割り込みの記録（[recording.md](recording.md) §5.4 の解消の判定で、解消せずに残すと決まったもの: ⓓ-2 と、ⓑの例外。§9 の照合 g と停止の後の解消が決める）である。判定は記録・空白区間・保存済みの音声（保存済みの Chunk・未保存の記録の元の範囲）から決まるので永続化せず、起動のたびと停止の後の解消のたびに同じ判定で求める（ⓑの例外は、照合 g のⓑと停止の後の解消の「ⓐ・ⓑの例外」で同じ条件: 待つ再構築の空白区間がどちらの保存先でも開いたままで、その位置より後に保存済みの Chunk か未保存の記録の元の範囲がある。後の音声が未保存の記録の元の範囲だけでも当たり、停止の後の解消が関連付けて記録を除くことはない）。**ⓑの例外のうち `drainFinished` が false の記録は、その識別子の欠落が `meeting.json` の `unknownLengthLosses` に永続化済み（照合 g のⓑの欠落だけの書き込みを書き終えた）のときにだけ数える**。永続化されていなければ下の「それ以外の記録」として Barrier を評価せず、停止の後の解消が欠落だけの書き込みを先に行う（欠落は、その世代を書き終えた後にだけ保存の actor の状態に入れ、失敗したら入れない。状態にある欠落は常に永続化済み。失敗すれば次の契機で再試行する。承認で `lossRecord` に写す欠落が永続化される前に承認を求めない）。ほかに理由がなくても、1 件でもあれば `unresolvedInterruptions` で不成立になり、自動では確定しない（承認による例外確定（§6.3）で解消する。UD-11）。それ以外の記録（空白区間・関連付けの永続化を再試行で待つもの）が 1 件でも残る間は、これまでどおり Barrier を評価しない（[recording.md](recording.md) §5.4 の「停止と確定での扱い」）。
@@ -1408,11 +1408,11 @@ Barrier は純粋関数で、I/O を持たない。入力（`ChunkInspection` �
 | 不成立の理由 | `LossEntry` の種類 | 範囲 |
 | --- | --- | --- |
 | `missingSequences` | `missing_sequence` | なし（前後の Chunk から求められる場合も、推定値を書かない） |
-| `missingFiles` | `missing_file` | DB の行の開始サンプルとサンプル数 |
-| `invalidHeaders` | `invalid_header` | DB の行の値 |
+| `missingFiles` | `missing_file` | DB の行の開始サンプルとサンプル数（`start_sample` が `NULL` の行は、なし。位置を推定しない） |
+| `invalidHeaders` | `invalid_header` | DB の行の値（`start_sample` が `NULL` の行は、なし。位置を推定しない） |
 | `quarantined` | `quarantined` | なし |
 | `hashMismatches` | `hash_mismatch` | DB の行の値 |
-| `lostUnsaved` | `lost_unsaved` | 未保存の記録の「元の範囲 − 救済済みの範囲」（§9） |
+| `lostUnsaved` | `lost_unsaved` | 未保存の記録の「元の範囲 − 救済済みの範囲」（§9）。同じ連番の WAV が開始位置不明の行（§9 の未保存の記録の手順 3 の `positionUnverified`）なら、なし（救済できなかったサンプルの位置を決めない。WAV の分は、その行の `invalid_header`・`missing_file` に入る） |
 | `unsavedInMemory(count:)` | 連番ごとに `lost_unsaved`（保持していた Chunk の範囲） | 連番を `discardedUnsavedSequences` にも入れる（件数はその数） |
 | `sealingInProgress` | 入れない（例外確定に進まず、登録か未保存の保持のどちらかになるのを待って Barrier を評価し直す。§6.3 の ①） | — |
 | `unknownLengthLosses(count:)` | 記録ごとに `interruption_drain`（連番は `followingSequence`、`position` は記録の `position`） | なし（長さを推定しない） |
@@ -1674,23 +1674,7 @@ public protocol ProtectionCoordinating: Sendable {
 
 **書きかけの救済**（FR-RCV-02）は、ファイルの長さだけから計画を決める。
 
-```swift
-/// 書きかけファイルの救済の計画（FR-RCV-02）
-public enum PartSalvage: Equatable, Sendable {
-    /// truncatedSize まで切り詰め、ヘッダを書き直して Chunk にする
-    case salvage(sampleCount: Int, truncatedSize: Int64)
-    /// 0 サンプル・ヘッダより短い・Chunk の上限を超える。削除せず隔離する
-    case quarantine
-
-    public static func plan(fileSize: Int64) -> PartSalvage {
-        let header = Int64(AudioConstants.wavHeaderBytes)
-        let samples = (fileSize - header) / Int64(AudioConstants.bytesPerSample)
-        guard fileSize > header, samples >= 1, samples <= Int64(AudioConstants.chunkSamples) else { return .quarantine }
-        let truncatedSize = header + samples * Int64(AudioConstants.bytesPerSample)
-        return .salvage(sampleCount: Int(samples), truncatedSize: truncatedSize)
-    }
-}
-```
+計画の型（`PartSalvage`）のコード片は、分冊 [storage-recovery.md](storage-recovery.md) §1 にある（2026-12-20 に本書から移した）。
 
 | 計画 | 処理 |
 | --- | --- |
@@ -1699,37 +1683,13 @@ public enum PartSalvage: Equatable, Sendable {
 
 **未保存の記録**（FR-SAV-05）は、毎回もとの範囲から欠落を求める。
 
-```swift
-/// 未保存の記録と、救済した WAV の突き合わせの結果（基本設計 §8）
-public enum UnsavedReconcile: Equatable, Sendable {
-    /// 救済済みの範囲が元の範囲と一致した。記録を消してよい
-    case fullySalvaged
-    /// 足りない分が欠落として残る（元の範囲 − 救済した WAV の範囲。前後の 2 つになりうる。救済できなかった場合は元の範囲の全体）
-    case lost([SampleRange])
-    /// 救済した WAV が元の範囲の外にはみ出す。記録と合わないので invalid にする
-    case inconsistent
-
-    /// 毎回、元の範囲と救済した WAV の範囲（開始と終わりの位置）から求める（前回求めた欠落から差し引かない）。
-    /// salvaged は登録済みの WAV の開始サンプルとサンプル数。開始位置が分からない（nil）なら、元の範囲の全体を欠落とする
-    public static func compare(original: SampleRange, salvaged: SampleRange?) -> UnsavedReconcile {
-        guard let salvaged else { return .lost([original]) }
-        let originalEnd = original.start + original.count
-        let salvagedEnd = salvaged.start + salvaged.count
-        guard salvaged.start >= original.start, salvagedEnd <= originalEnd else { return .inconsistent }
-        let rest = [
-            SampleRange(start: original.start, count: salvaged.start - original.start),
-            SampleRange(start: salvagedEnd, count: originalEnd - salvagedEnd),
-        ].compactMap(\.self).filter { $0.count > 0 }
-        return rest.isEmpty ? .fullySalvaged : .lost(rest)
-    }
-}
-```
+突き合わせの型（`UnsavedReconcile`）のコード片は、分冊 [storage-recovery.md](storage-recovery.md) §2 にある（2026-12-20 に本書から移した）。
 
 | 順 | 処理 |
 | --- | --- |
 | 1 | DB の `unsaved_chunks` と `meeting.json` の `unsavedChunks` を、連番ごとに和集合にする。同じ連番で元の範囲が食い違う場合は、両方を含む範囲を元の範囲とする（欠落を小さく見積もらない） |
-| 2 | 同じ連番の登録済みの WAV（上の c・d で救済・登録したものを含む）があれば、そのサンプル数を「救済済みのサンプル数」として、両方の記録に書く（既にあれば同じ値で上書きする）。比べるときの WAV の範囲は、サンプル数だけでなく `audio_chunks.start_sample` との組（開始と終わり）で作る（開始が `NULL` なら範囲は不明） |
-| 3 | `UnsavedReconcile.compare` で比べる（c の救済の登録は記録を消さないので、比べる元の範囲が残っている）。`fullySalvaged` なら記録を消す。`lost` なら記録を残し、その範囲を「失われた未保存」として Barrier へ渡す。`inconsistent`（救済した WAV が元の範囲の外にはみ出す。元の範囲より前から始まる・元の範囲より後ろまで続く・その両方）なら、Chunk を `invalid` にし、記録を消さずに残して、その連番を範囲の不整合として Barrier へ渡す（§6.1。検査の結果によらず `invalid` の `ChunkInspection` にする）。§6.1 の検査でヘッダが正しくハッシュが一致しても `present` に戻さず、不成立のままにする（記録が残るので、Barrier を呼ぶたびと次の起動の照合で、毎回 `inconsistent` と判定し直す）。例: DB の記録が [0, 150)・`meeting.json` の記録が [100, 150) なら元の範囲は和集合の [0, 150) で、救済した WAV が [50, 150) なら欠落は [0, 50) である（サンプル数だけで比べた [100, 150) ではない） |
+| 2 | 同じ連番の登録済みの WAV（上の c・d で救済・登録したものを含む）があれば、そのサンプル数を「救済済みのサンプル数」として、両方の記録に書く（既にあれば同じ値で上書きする）。比べるときの WAV の範囲は、サンプル数だけでなく `audio_chunks.start_sample` との組（開始と終わり）で作る（`Salvaged.positioned`）。開始が `NULL` なら範囲は不明で、サンプル数だけを `Salvaged.unpositioned` で渡す（元の範囲の開始で WAV の範囲を作らない）。同じ連番の行がなければ `Salvaged.none` |
+| 3 | `UnsavedReconcile.compare` で比べる（c の救済の登録は記録を消さないので、比べる元の範囲が残っている）。`fullySalvaged` なら記録を消す。`lost` なら記録を残し、その範囲を「失われた未保存」として Barrier へ渡す。`positionUnverified`（同じ連番の WAV が開始位置不明の行。§4.4 の `seal` の `discardDuplicateUnverifiable`・`quarantineWithoutRecord` と、上の d が登録する）なら記録を残す（WAV が元の範囲のどこにあるかを確かめられないので、救済済みと見なして消さない。次の起動でも同じ判定になる）。**WAV のサンプルは「失われた未保存」に数えない:** WAV の分は WAV の行の状態（d と同じ「位置の分からない録音」の `invalid`。ファイルが失われていれば e の `missing`）で Barrier の不成立の理由になる（開始の分かる WAV と同じく、WAV の行と未保存の記録で同じサンプルを二重に数えない。残っている WAV を「保存できないまま失われた録音」（[ui.md](ui.md) §4.5 の `lostUnsaved`）として示さない）。 `unrecovered` が 0 より大きければ、その連番を「失われた未保存」として Barrier へ渡すが、範囲は決めない（`lossRecord` の `lost_unsaved` の `range` は `null`。§6.2。救済できなかったサンプルの位置を、WAV を元の範囲の開始（再試行の位置）に置いて求めない）。0 なら渡さない（救済できなかったサンプルはない。2026-12-20）。`inconsistent`（救済した WAV が元の範囲の外にはみ出す。元の範囲より前から始まる・元の範囲より後ろまで続く・その両方。開始位置が不明な WAV なら、元の範囲より長い）なら、Chunk を `invalid` にし、記録を消さずに残して、その連番を範囲の不整合として Barrier へ渡す（§6.1。検査の結果によらず `invalid` の `ChunkInspection` にする）。§6.1 の検査でヘッダが正しくハッシュが一致しても `present` に戻さず、不成立のままにする（記録が残るので、Barrier を呼ぶたびと次の起動の照合で、毎回 `inconsistent` と判定し直す）。例: DB の記録が [0, 150)・`meeting.json` の記録が [100, 150) なら元の範囲は和集合の [0, 150) で、救済した WAV が [50, 150) なら欠落は [0, 50) である（サンプル数だけで比べた [100, 150) ではない） |
 
 - 欠落は「元の範囲 − 救済済みの範囲」として毎回求め、前回求めた欠落から差し引かない。同じ WAV を再起動のたびに照合しても、欠落は縮まない（基本設計 §8）。
 - MVP の照合の対象は、`recording`・`stop_requested`・`finalizing` の会議である。DB を作り直した場合と印が残っている場合だけ、全会議に広げる。利用者が全件を再構築する機能（FR-RCV-03）は P2 とする。
@@ -1814,7 +1774,7 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | 3 | Barrier（正常・異常） | 全 Chunk が `present` で通過。欠番・ファイル欠損・不正なヘッダ・隔離・ハッシュ不一致・未保存あり・失われた未保存を 1 つずつ | TST-FIN-01・02 |
 | 4 | 確定の判定 | §4.4 の表の全行 | TST-SAV-02 |
 | 5 | 空き容量の段階 | 境界の値（120 分・30 分・10 分のちょうどと 1 バイト下） | TST-SAV-03 |
-| 6 | 保護クラスの判定・救済の計画・未保存の突き合わせ | §8・§9 の純粋関数の表 | TST-RCV-02 |
+| 6 | 保護クラスの判定・救済の計画・未保存の突き合わせ | §8・§9 の純粋関数の表。未保存の突き合わせは、相手の 3 種（WAV なし・開始の分かる WAV・開始位置が不明な WAV）のそれぞれで確かめる。開始位置が不明な WAV は、元の範囲と同じ・短い・長いサンプル数で `positionUnverified(unrecovered: 0)`・`positionUnverified(unrecovered: 差)`・`inconsistent` になり、元の範囲の開始によらず同じ結果になること（`lost` にならない） | TST-RCV-02 |
 | 7 | 保存ルート | ディレクトリに除外が付く。保存ルートの属性を外すと、次の `prepare()` が付け直す | TST-SEC-04 |
 | 8 | ファイル操作 | 置換しない rename が `EEXIST` で失敗する。作成が上書きしない。追記・上書き・切り詰め・原子的な置き換え | TST-SAV-01 |
 | 9 | 移行と制約 | 移行が 1 回だけ適用される。録音中の会議 2 件が一意制約の違反になる。`STRICT` が型違いを拒否する。取引が取り消される | NFR-MNT-05 |
@@ -1825,7 +1785,7 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | 14 | 確定の手順（結合） | 停止 → Barrier → `finalized`。不成立 → 再試行 → 通過。例外確定で `lossRecord` が保存される。前の確定の試行の Barrier の結果（評価を遅らせて、再試行の `finalizationStarted` の後に届かせる）が捨てられ、状態を変えないこと（[architecture.md](architecture.md) §5.1）。登録の保留と通知（§4.4）: 例外確定の①の後に `discardDuplicate*`・`quarantineWithoutRecord` の `seal` の `.part` の削除・隔離を差し替えで止め、その間に (b)・(c) を済ませると、その `seal` は保留せずに登録の取引を通常どおり発行して結果を戻り値で返す（通知しない）こと。隔離を失敗させると、登録も保留もせずに失敗を返すこと。保留した Chunk の解けた通知を `seal` の戻りより先に届けても（差し替えで順を入れ替える）、`RecordingService` が戻りの後に適用し、PCM を 1 回だけ解放すること。`registrationHeld` が戻った連番に、通知の適用の前に段階 3 の再試行の機会が来ても、その連番の `seal` が呼ばれず（`heldRegistrations` に同じ連番が 2 件入らない）、PCM が保持されること。確定の待機を上限で打ち切った `seal` が戻る前の機会も同じく飛ばすこと。(d) で解けた結果が失敗なら、通知の適用の後の機会に再試行されること。長さが分からない中断（UD-11）: ⓓ-2・ⓑの例外で記録を残した会議の Barrier が `unresolvedInterruptions` で不成立になり、自動で確定しないこと。ⓑの例外は、待つ再構築の空白区間の後の音声が未保存の記録の元の範囲だけの会議でも、起動時の復旧と起動の後の確定の再試行の両方で当たり、確定の再試行が関連付けて記録を除かないこと。承認すると、ⓓ-2 では排出の完了の位置に長さ「不明」・再開「はい」の空白区間が 1 つでき、ⓑでは待つ再構築の空白区間が長さ「不明」で閉じて記録が関連付けられ、どちらも記録が除かれて `acknowledged_loss` になること。(b) の後・(c) の置き換えの前で落として復旧すると（DB を作り直す場合と、(a) の後・(b) の前で落として DB を作り直す場合を含む）、空白区間が 1 つだけで記録が残らないこと。(a) の後・(b) の前で落として DB が残る場合と (d) では、記録が残り空白区間が作られないこと。例外確定した会議の `loss_entries` の `interruption_drain` の行に位置が入り、DB を作り直しても `lossRecord` の位置が戻ること | TST-FIN-01〜03、TST-GEN-05 |
 | 15 | 強制終了からの復旧（結合） | 録音の途中でパイプラインを捨て、復旧する。会議が `stop_requested`（理由 `terminated`）になり、書きかけが救済され、失ったサンプル数が追記していない分だけであること | TST-RCV-01 |
 | 16 | 書きかけの救済（結合） | 途中まで・奇数バイト・0 バイト・ヘッダだけの `.part`。切り詰めと隔離。末尾の Chunk を隔離した会議が `finalized` にならないこと 隔離の中断: 末尾の `.part` の隔離の rename の後・行の登録の前に落とす（`quarantine/part-{連番}.wav.part` があり、行も `quarantinedSequences` もない）。次の復旧でその連番が `quarantined` として登録され、Barrier が `quarantined` で不成立になること（隔離した Chunk を欠いたまま `finalized` にならない） 開始位置の決まらない書きかけ: 連番 1 以降の `.part` で、その連番自身の未保存の記録がなく、直前の連番に未保存の記録もハッシュの記録もない（読めない・`startSample` を持たないものも）。正式名の WAV もハッシュの記録もできず、`quarantine/part-{連番}.wav.part` に移って中身のバイト列が変わらず、`quarantined` の行と `quarantinedSequences` の件ができ、`registerWithUnknownStart` の行（開始位置不明の `invalid`）ができないこと | TST-RCV-02 |
-| 17 | 未保存の末尾の Chunk の喪失（結合） | 基本設計 §13 の同名の行（記録から失われた連番が検出される、短い `.part` の救済、0 サンプルの会議が残る、DB を作り直しても同じ結果）。短い `.part` の救済の登録の後も未保存の記録が残り、照合で失われた末尾が元の範囲から求まること（救済の登録が記録を消さない） 範囲の不整合: 未保存の記録の元の範囲より前から始まる WAV・後ろまで続く WAV（ヘッダが正しく、ハッシュも一致する）を登録して起動する。照合で `invalid` になり、Barrier を呼んでも `present` に戻らず `invalidHeaders` で不成立になること。再起動しても同じであること 記録だけが残る会議: 音声が 0 サンプルで、Chunk の行（`missing`）かハッシュの記録だけがある会議が、照合 i で削除されず一覧に残り、Barrier が欠落で不成立になること。どちらもない 0 サンプルの会議は削除されること | FR-SAV-05、FR-FIN-01、FR-RCV-01 |
+| 17 | 未保存の末尾の Chunk の喪失（結合） | 基本設計 §13 の同名の行（記録から失われた連番が検出される、短い `.part` の救済、0 サンプルの会議が残る、DB を作り直しても同じ結果）。短い `.part` の救済の登録の後も未保存の記録が残り、照合で失われた末尾が元の範囲から求まること（救済の登録が記録を消さない） 範囲の不整合: 未保存の記録の元の範囲より前から始まる WAV・後ろまで続く WAV（ヘッダが正しく、ハッシュも一致する）を登録して起動する。照合で `invalid` になり、Barrier を呼んでも `present` に戻らず `invalidHeaders` で不成立になること。再起動しても同じであること 記録だけが残る会議: 音声が 0 サンプルで、Chunk の行（`missing`）かハッシュの記録だけがある会議が、照合 i で削除されず一覧に残り、Barrier が欠落で不成立になること。どちらもない 0 サンプルの会議は削除されること 開始位置が不明な WAV: 自身の未保存の記録から開始を決める書きかけ（`.part`）と、記録の読めない同じ内容の正式名の WAV（DB に行がない）を置いて起動する。救済が既存の WAV を開始位置不明で登録し、照合が未保存の記録を残すこと。WAV が元の範囲と同じサンプル数なら Barrier が `lostUnsaved` を挙げず（`invalidHeaders` だけ）、短ければ `lostUnsaved` を挙げて、例外確定の `lost_unsaved` の範囲が `null` になること。どちらも、WAV の行の開始が `NULL` のままで、元の範囲の開始（来た Chunk の開始）が WAV の位置に使われないこと。再起動しても同じであること | FR-SAV-05、FR-FIN-01、FR-RCV-01 |
 | 18 | DB の作り直し（結合） | 壊れた DB を置いて起動する。退避され、全会議が `meeting.json` とファイルから戻る。印の作成の後・退避の後・照合の途中で落としても、次の起動で全会議の照合が行われる 隔離した書きかけ: DB を作り直す会議に、救済できない `.part`（隔離される）と `quarantine/` の `part-*.wav.part` を置き、ほかの Chunk はハッシュが一致し記録も読める状態にする。復旧の結果のハッシュの不一致・記録を読めない数が 0、隔離した書きかけの数が 1 以上になり、`database_rebuilt_damaged` の条件になる（`database_rebuilt` にならない）こと | TST-RCV-04、INV-10、TST-RCV-04、NFR-UX-04 |
 | 19 | 復旧の冪等性（結合） | 復旧を 2 回実行して、DB とファイルが変わらないこと。開始が失われた会議の書き直し（基本設計 §13）: DB が `finalized`（確定の方式・日時あり）、`meeting.json` が `transcribing` で `finalization` がない・古い会議で通常の起動をすると、`meeting.json` が状態と `finalization` の両方を DB の値にして 1 回の置き換えで書き直されること。その後に DB を作り直すと、同じ確定の方式と日時で `finalized` に戻ること | FR-RCV-01、INV-10 |
 | 20 | 削除（結合） | 各段で落として復旧し、会議 ID に関わるファイル・行・一時ファイルが 0 件。墓標の後に DB を作り直しても会議が復活しない。DB ファイルにタイトルのバイト列が残らない 移行の前の複製: 削除の手順 5 で、複製の行を消した後に `secure_delete` の有効と WAL の切り詰めを確かめること。切り詰めを失敗させると、複製を消して進む・消せなければ削除要求を残して `deletion_incomplete` になること。墓標が消えた後の複製と `-wal` にタイトルのバイト列がないこと。発行済みの I/O: 削除の開始の前に発行した未保存の記録・Chunk の書き込みを戻さずに止めておくと、手順 2 に進まないこと。戻すと手順 2 へ進むこと。戻さないまま時計を注入して `deletionCancelTimeoutMs` を過ぎさせると、削除要求が残り `deletion_incomplete` になり、文字起こし・書き出しの中止の扱いが変わらないこと | TST-SEC-05、TST-SEC-05 |
@@ -1970,10 +1930,10 @@ public enum UnsavedReconcile: Equatable, Sendable {
 | 空き容量の値が、実際の書き込みの可否と一致する | OS の推定値である | 書き込みの失敗の捕捉を最後の防衛線にする |
 | `PRAGMA quick_check` で、壊れた DB を検出できる範囲 | 全ページの検査ではない | 壊れた DB の試験（§12.1 の 18）。読み書きの途中で `database_corrupt` が返った場合も、次の起動で退避する |
 | 保護データを読めない状態でアプリが起動される経路があるか | 分からない（録音・継続処理タスクは前面から始める設計） | TST-DEV-03。経路がなくても、退避しない規則（§3.5）は残す |
-| 2026-11-27〜12-20 に変えた・足したコード片（12-20 に変えた §3.1 の `validated()`・`validGaps`（番号が 0 以上、再構築の世代の重複を入れた後の一覧で拒否）と §4.4 の `seal` の `discardDuplicateUnverifiable`・`quarantineWithoutRecord`（行がなければ開始位置不明で登録。`ChunkRegistration.registerWithUnknownStart` の宣言は保存の実装で書く）、12-19 に変えた §3.1 の `validated()`（例外確定の意図の空白区間を入れた後の空白区間の一覧の検証、`unknownLengthLosses` の位置の検証、空白区間の規則を `validGaps` にまとめた）、12-19 に変えた §4.4 の `seal` の `quarantineWithoutRecord` の分岐（隔離の前に競合 `record_missing` を記録する）、12-15 に足した storage-sqlite.md の `chunk_conflicts.incoming_start_sample`（`recordConflict` が来た Chunk の開始サンプルを入れる。`recordConflict` の本体は保存の実装で書く）、12-13 に変えた §4.4 の `seal` の `discardDuplicateUnverifiable`・`quarantineWithoutRecord`・`discardDuplicate` の分岐の順（`.part` の削除・隔離・競合の記録の後に `registerOrHold` を置く）、12-13 に足した §3.1 の `LossEntry.position`・`FinalizationIntentRecord.interruptionGaps`・`validated()` の欠落の位置の検証（`LossKind.interruptionDrain` を使う。`LossKind` の宣言は保存の実装で書く）と storage-sqlite.md の `loss_entries.position`、12-13 に足した §6.1 の `FinalizationBarrier.evaluate` の `unresolvedInterruptions`（`FinalizationBlocker.unresolvedInterruptions` の定義は保存の実装で書く）、12-13 に変えた §4.4 の `ChunkFileWork.publish`・`remove`（会議と `DeletionGate` を受け取り、I/O の開始時に削除中の印を確かめる。`publishRecord` も同じ）とその呼び出し（`seal`・`quarantine`）、12-12 に足した §3.1 の `GapRecord.interruptionReason`・`interruptionEventAt` と storage-sqlite.md の `recording_gaps` の 2 列、12-12 に変えた §3.1 の `validated()` の排出の完了の印と位置の組の検証、12-12 に変えた §4.4 の `seal` の同じ連番の待ち（`sealWaiters` に番号を付け、`waitForSeal`・`cancelSealWait` で Task の取り消しの時に自分の待ちだけを外して再開し、確定中の印を立てずに `StorageFailure.sealAborted` を返す。`awaitAppends` の打ち切り（上限・取り消し）も同じ失敗を返す。種類と段は `rejectedForDeletion` と同じく保存の実装で決める）、12-12 に足した §3.1 の `PendingInterruptionRecord.drainedAtSample`、12-12 に変えた §4.4 の `appendPart`（`async` にし、控えた番号の呼び出しは自分の番号の書き込みの結果を待って返す。`admitAppend` の結果の型と `awaitOwnAppend`・`endAppend(_:_:result:)` は保存の実装で書く）、12-10 に変えた §4.4 の `appendPart`（番号の順にだけ `.part` へ書き、書き込みの失敗の後は書かない。控えと印の状態は保存の実装で書く）と `seal` の待ちの打ち切り（`awaitAppends` の上限 `StorageTuning.appendSettleTimeoutMs`。打ち切りの失敗の種類と段は `rejectedForDeletion` と同じく保存の実装で決める）、12-08 に足した §3.1 の `PendingInterruptionRecord.drainFinished`、12-08 に変えた §4.3 の `ChunkStoring` と §4.4 の `appendPart`・`seal` の追記の番号（`appendNumber`・`lastAppendNumber`。番号の状態と `admitAppend`・`endAppend`・`awaitAppends` は保存の実装で書く）、12-06 に変えた §4.4 の `seal` の `discardDuplicateUnverifiable`・`quarantineWithoutRecord`・`discardDuplicate` の分岐（`registerOrHold` の結果 `.held`・`.issued` を見て `SealOutcome.registrationHeld` を返す。`SealOutcome` の定義と `registrationHeld` の場合分け、保留が解けたことを呼び出し側へ知らせる通知のシグネチャは保存の実装で書く）、12-05 に足した §3.1 の `GapRecord.rebuildGeneration`・`PendingInterruptionRecord.awaitedRebuildGeneration` と storage-sqlite.md の `recording_gaps.rebuild_generation`、12-03 に変えた §4.3 の `SyncCadence`（`reset` を外し、書きかけファイルごとに持つ）と §4.4 の `appendPart`・`cadences`、12-01 に変えた §4.4 の `seal`（`async`・確定中の印・`ChunkFileWork` の `@concurrent` の関数で actor の外の I/O・発行済みの I/O の一覧への登録と `await` の後の削除中の確認。`rejectIfDeleting` が返す `StorageFailure.rejectedForDeletion` の種類と段は未定で、実装の作業で architecture.md §8 の `StorageFailureKind` と合わせて決める）・`quarantine`・`ChunkFileWork`、§3.1 の `UnsavedChunkRecord`・`GapRecord.endIsArrivalBound`（11-30）、§4.4 の `ExistingHashRecord`・`SealDecision`・`seal`、storage-sqlite.md §3 の `ChunkTable.removeUnsavedRecord`、§8 の `ProtectionCoordinating`、§9 の `UnsavedReconcile`）がビルドできる | ビルドしていない（§12.3 の確認は、それより前の版のもの） | 保存の実装の最初にビルドとテストで確かめ、本書を直す |
+| 2026-11-27〜12-20 に変えた・足したコード片（12-20 に変えた §9 の `UnsavedReconcile`（突き合わせの相手を `Salvaged` で受け、開始位置が不明な WAV を `positionUnverified` にする。同日に `PartSalvage` とともに分冊 [storage-recovery.md](storage-recovery.md) へ移した）、12-20 に変えた §3.1 の `validated()`・`validGaps`（番号が 0 以上、再構築の世代の重複を入れた後の一覧で拒否）と §4.4 の `seal` の `discardDuplicateUnverifiable`・`quarantineWithoutRecord`（行がなければ開始位置不明で登録。`ChunkRegistration.registerWithUnknownStart` の宣言は保存の実装で書く）、12-19 に変えた §3.1 の `validated()`（例外確定の意図の空白区間を入れた後の空白区間の一覧の検証、`unknownLengthLosses` の位置の検証、空白区間の規則を `validGaps` にまとめた）、12-19 に変えた §4.4 の `seal` の `quarantineWithoutRecord` の分岐（隔離の前に競合 `record_missing` を記録する）、12-15 に足した storage-sqlite.md の `chunk_conflicts.incoming_start_sample`（`recordConflict` が来た Chunk の開始サンプルを入れる。`recordConflict` の本体は保存の実装で書く）、12-13 に変えた §4.4 の `seal` の `discardDuplicateUnverifiable`・`quarantineWithoutRecord`・`discardDuplicate` の分岐の順（`.part` の削除・隔離・競合の記録の後に `registerOrHold` を置く）、12-13 に足した §3.1 の `LossEntry.position`・`FinalizationIntentRecord.interruptionGaps`・`validated()` の欠落の位置の検証（`LossKind.interruptionDrain` を使う。`LossKind` の宣言は保存の実装で書く）と storage-sqlite.md の `loss_entries.position`、12-13 に足した §6.1 の `FinalizationBarrier.evaluate` の `unresolvedInterruptions`（`FinalizationBlocker.unresolvedInterruptions` の定義は保存の実装で書く）、12-13 に変えた §4.4 の `ChunkFileWork.publish`・`remove`（会議と `DeletionGate` を受け取り、I/O の開始時に削除中の印を確かめる。`publishRecord` も同じ）とその呼び出し（`seal`・`quarantine`）、12-12 に足した §3.1 の `GapRecord.interruptionReason`・`interruptionEventAt` と storage-sqlite.md の `recording_gaps` の 2 列、12-12 に変えた §3.1 の `validated()` の排出の完了の印と位置の組の検証、12-12 に変えた §4.4 の `seal` の同じ連番の待ち（`sealWaiters` に番号を付け、`waitForSeal`・`cancelSealWait` で Task の取り消しの時に自分の待ちだけを外して再開し、確定中の印を立てずに `StorageFailure.sealAborted` を返す。`awaitAppends` の打ち切り（上限・取り消し）も同じ失敗を返す。種類と段は `rejectedForDeletion` と同じく保存の実装で決める）、12-12 に足した §3.1 の `PendingInterruptionRecord.drainedAtSample`、12-12 に変えた §4.4 の `appendPart`（`async` にし、控えた番号の呼び出しは自分の番号の書き込みの結果を待って返す。`admitAppend` の結果の型と `awaitOwnAppend`・`endAppend(_:_:result:)` は保存の実装で書く）、12-10 に変えた §4.4 の `appendPart`（番号の順にだけ `.part` へ書き、書き込みの失敗の後は書かない。控えと印の状態は保存の実装で書く）と `seal` の待ちの打ち切り（`awaitAppends` の上限 `StorageTuning.appendSettleTimeoutMs`。打ち切りの失敗の種類と段は `rejectedForDeletion` と同じく保存の実装で決める）、12-08 に足した §3.1 の `PendingInterruptionRecord.drainFinished`、12-08 に変えた §4.3 の `ChunkStoring` と §4.4 の `appendPart`・`seal` の追記の番号（`appendNumber`・`lastAppendNumber`。番号の状態と `admitAppend`・`endAppend`・`awaitAppends` は保存の実装で書く）、12-06 に変えた §4.4 の `seal` の `discardDuplicateUnverifiable`・`quarantineWithoutRecord`・`discardDuplicate` の分岐（`registerOrHold` の結果 `.held`・`.issued` を見て `SealOutcome.registrationHeld` を返す。`SealOutcome` の定義と `registrationHeld` の場合分け、保留が解けたことを呼び出し側へ知らせる通知のシグネチャは保存の実装で書く）、12-05 に足した §3.1 の `GapRecord.rebuildGeneration`・`PendingInterruptionRecord.awaitedRebuildGeneration` と storage-sqlite.md の `recording_gaps.rebuild_generation`、12-03 に変えた §4.3 の `SyncCadence`（`reset` を外し、書きかけファイルごとに持つ）と §4.4 の `appendPart`・`cadences`、12-01 に変えた §4.4 の `seal`（`async`・確定中の印・`ChunkFileWork` の `@concurrent` の関数で actor の外の I/O・発行済みの I/O の一覧への登録と `await` の後の削除中の確認。`rejectIfDeleting` が返す `StorageFailure.rejectedForDeletion` の種類と段は未定で、実装の作業で architecture.md §8 の `StorageFailureKind` と合わせて決める）・`quarantine`・`ChunkFileWork`、§3.1 の `UnsavedChunkRecord`・`GapRecord.endIsArrivalBound`（11-30）、§4.4 の `ExistingHashRecord`・`SealDecision`・`seal`、storage-sqlite.md §3 の `ChunkTable.removeUnsavedRecord`、§8 の `ProtectionCoordinating`、§9 の `UnsavedReconcile`（storage-recovery.md §2））がビルドできる | ビルドしていない（§12.3 の確認は、それより前の版のもの） | 保存の実装の最初にビルドとテストで確かめ、本書を直す |
 | `MeetingRecordStoring` などの protocol のシグネチャ（登録の保留が解けたことを知らせる通知の経路を含む。届く順は §4.4 の「登録の保留」のとおり仮定しない） | `ChunkStoring` だけをビルドして確かめた（12-08 に追記の番号を足した版はビルドしていない。上の行） | 保存の実装で確定し、本書に追記する |
 | 照合 g のⓑで記録を残し、`drainFinished` が false の記録に作る欠落 `interruption_drain` の位置（`LossEntry.position` は必須。後に音声があるので、関連付ける場合の「c〜f の後の音声の末尾」は再開の後の音声の後ろになる） | 決めた（2026-12-18 のレビュー対応 80 回目）: 待つ再構築の空白区間の位置より前に始まる音声の末尾（空白区間の位置で頭打ち。なければ 0）と、その音声の連番 + 1（頭打ちにした音声はその音声の連番）（§9 の照合 g、基本設計 storage.md §8、[recording.md](recording.md) §5.4 のⓑ） | 復旧の実装（§1 の 8）で、[recording.md](recording.md) §11.1 の 20 の試験で確かめる |
-| 照合 d（§9）で、DB に行のない WAV のヘッダが §6.1 の順 3 の検証に通らず、開始サンプルも読めない場合に、`registerWithUnknownStart` が `sample_count`（`NOT NULL`）に入れる値 | 決めていない（ヘッダからはサンプル数を読めず、比べる DB の値もない。書き出しの目録の欠落（[export.md](export.md) §2 の「開始位置が不明な Chunk」）に現れる値と合わせて決める） | 保存の実装で決め、本書の照合 d と export.md を直す |
+| 照合 d（§9）で、DB に行のない WAV のヘッダが §6.1 の順 3 の検証に通らず、開始サンプルも読めない場合に、`registerWithUnknownStart` が `sample_count`（`NOT NULL`）に入れる値 | 決めていない（ヘッダからはサンプル数を読めず、比べる DB の値もない。書き出しの目録の欠落（[export.md](export.md) §2 の「開始位置が不明な Chunk」）に現れる値と合わせて決める。§9 の未保存の記録の突き合わせも、この値を `Salvaged.unpositioned` のサンプル数として使うので、救済できなかったサンプル数（`positionUnverified` の `unrecovered`）とも合わせて決める。2026-12-20） | 保存の実装で決め、本書の照合 d・未保存の記録と export.md を直す |
 | 120 分の会議の Barrier（約 220 MiB の読み直し）にかかる時間 | 測っていない | 保存の実装（計測値）。進み具合を表示する |
 
 ---
