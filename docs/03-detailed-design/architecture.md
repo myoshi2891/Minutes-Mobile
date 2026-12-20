@@ -448,7 +448,7 @@ public struct AudioTimeline: Equatable, Sendable {
 | `endTimeMs(ofSample: 160_001)` | 130,000 | 空白をまたいで終わる区間 |
 
 - 位置・サンプル数は `Int64` で持つ。120 分は 115,200,000 サンプルで 32 bit にも収まるが、バイト数との積で桁あふれを起こさないよう 64 bit に統一する。
-- 長さが分からない空白は 0 として数える。割り込み中に終了した会議の末尾の空白では、どのセグメントの時刻も変わらない（[storage.md](storage.md) §9）。長さが分からない中断を承認して作った途中の空白（UD-11。[recording.md](recording.md) §5.4 のⓓ-2）では、その後の時刻はその中断の長さを数えないので正確でなく、画面と書き出しはその後のすべての時刻に印を付ける（ほかの空白区間の誤差（`endIsArrivalBound` の空白区間の長さは上限）と重なるので、ずれの大きさと向きは示さない。基本設計 architecture.md §6。[ui.md](ui.md) §4.4、[export.md](export.md) §8）。**印を求める関数（`endIsArrivalBound` の空白区間の後の時刻にも印を返す。`RecordingGap` に印を持たせる）と `RecordingGap.durationMs` の説明の直しはまだで、実装を変えるのでスキル `tdd-implement` で足す**（PROGRESS.md §2）。
+- 長さが分からない空白は 0 として数える。割り込み中に終了した会議の末尾の空白では、どのセグメントの時刻も変わらない（[storage.md](storage.md) §9）。長さが分からない中断を承認して作った途中の空白（UD-11。[recording.md](recording.md) §5.4 のⓓ-2）では、その後の時刻はその中断の長さを数えないので正確でなく、画面と書き出しはその後のすべての時刻に印を付ける（ほかの空白区間の誤差（`endIsArrivalBound` の空白区間の長さは上限）と重なるので、ずれの大きさと向きは示さない。基本設計 architecture.md §6。[ui.md](ui.md) §4.4、[export.md](export.md) §8）。**印を求める関数（`endIsArrivalBound` の空白区間の後の時刻にも印を返す。`RecordingGap` に印を持たせる）と `RecordingGap.durationMs` の説明の直しはまだで、実装を変えるのでスキル `tdd-implement` で足す**（PROGRESS.md §2）。この関数は、空白区間に加えて、解消していない割り込みの記録（空白区間のないもの。[export.md](export.md) §3.4 の `ExportSnapshot.unresolvedInterruptions`）の位置の一覧と、位置のない記録の有無を、空白区間とは別の入力で受け取り、空白区間による判定によらずに起点にする（記録の位置より後のサンプル位置に印を返し、位置のない記録があればすべての時刻に返す。2026-12-20）。前後はサンプル位置で決め、起点と同じサンプル位置の行の扱い（種類の順）は行を並べる側（書き出し・画面）が決める（[export.md](export.md) §8 の「正確でない時刻の印」。画面と書き出しは同じ関数と同じ入力を使う）。
 - 画面の時刻表示（`hh:mm:ss`）への整形は UI の関数で、この型は ms までを扱う。
 
 ---
