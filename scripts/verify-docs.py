@@ -93,6 +93,8 @@ REFERENCE_LINK = re.compile(r"\[((?:[^\]\\]|\\.)*)\](?=\[)")
 # 参照形式のリンクのラベルの中身（CommonMark 0.31.2 §6.3）。エスケープしていない「[」「]」を含まず、エスケープした文字（「\[」
 # 「\]」など）はラベルの文字のまま。省略形（[文][]）で文をラベルとして引くときも、この形で確かめる
 LINK_LABEL_CONTENT = re.compile(r"(?:[^\[\]\\]|\\.)*")
+# ラベルの中身の文字数の上限（CommonMark 0.31.2 §6.3。括弧の中の 999 文字まで）。link_label_key が確かめる
+LINK_LABEL_MAX_LENGTH = 999
 # 参照形式のリンクのラベル（[ラベル]）。エスケープしていない最初の「]」で終わり、その前にエスケープしていない「[」があれば
 # ラベルにならない（CommonMark。タグを残した行で読む）
 REFERENCE_LINK_LABEL = re.compile(r"\[(" + LINK_LABEL_CONTENT.pattern + r")\]")
@@ -1026,6 +1028,16 @@ def reference_label(label: str) -> str:
     return " ".join(label.split()).casefold()
 
 
+def link_label_key(label: str) -> Optional[str]:
+    """参照形式のリンクの使用のラベルを、定義を引く鍵にする。ラベルにならないもの（CommonMark 0.31.2 §6.3: エスケープして
+    いない「[」「]」を含む・999 文字を超える・空白・タブ・行末だけ）は None を返し、定義を引かない。呼び出し側は、タグを
+    残した行から取り出したラベルを渡す（タグを空白にした行のラベルでは、タグだけのラベルが空白だけに見える）。空白は半角の
+    空白・タブ・行末だけで、全角空白（U+3000）はラベルの文字（str.strip() の既定・isspace() は使わない）。"""
+    if not LINK_LABEL_CONTENT.fullmatch(label) or len(label) > LINK_LABEL_MAX_LENGTH or not label.strip(" \t\r\n"):
+        return None
+    return reference_label(label)
+
+
 def escaped(text: str, index: int) -> bool:
     """text[index] の直前に続くバックスラッシュが奇数個なら、その文字はエスケープされている（CommonMark §2.4。偶数個なら
     バックスラッシュどうしがエスケープし合い、その文字は区切りのまま）。"""
@@ -1593,12 +1605,11 @@ class Checker:
 
                 def shortcut_target(found: "re.Match[str]") -> Optional[str]:
                     """短縮形の参照の形（SHORTCUT_LINK の一致）のラベルで定義を引く。形はタグを空白にした行で見つけるので、タグを
-                    残した行から取り出したラベルは、タグの属性の中の「[」「]」を含みうる。エスケープしていない「[」「]」を含むものは
-                    ラベルにならない（CommonMark 0.31.2 §6.3）ので引かない（エスケープした括弧とタグの文字はラベルの文字のまま）。"""
-                    label = label_at(found, 1)
-                    if not LINK_LABEL_CONTENT.fullmatch(label):
-                        return None
-                    return definitions.get(reference_label(label))
+                    残した行から取り出したラベルは、タグの属性の中の「[」「]」を含みうる。エスケープしていない「[」「]」を含むもの・
+                    999 文字を超えるもの・空白だけのものはラベルにならない（CommonMark 0.31.2 §6.3）ので引かない（エスケープした
+                    括弧とタグの文字はラベルの文字のまま。link_label_key）。"""
+                    key = link_label_key(label_at(found, 1))
+                    return definitions.get(key) if key is not None else None
 
                 def adjacent_shortcut(at: int) -> int:
                     """at から始まる「[ラベル]」（後ろに「[」「(」が続かないもの）を短縮形の参照として確かめ、読み終えた位置を返す。
@@ -1631,11 +1642,13 @@ class Checker:
                     # 定義のないラベルはリンクにならない（GFM でもそのまま文字として表示される）。その場合は次の「[」から
                     # 読み直す（[foo][bar][baz] の [bar] が未定義でも、後ろの [bar][baz] を参照として確かめる）
                     # 省略形（[文][]）は文をラベルとして引くので、引く前に文もラベルの形か確かめる（「[a [b][]」の文は
-                    # エスケープしていない「[」を含むのでラベルにならない）。完全形のラベルは REFERENCE_LINK_LABEL が同じ形で読む
+                    # エスケープしていない「[」を含むのでラベルにならない）。完全形のラベルも、999 文字を超えるもの・空白だけの
+                    # ものは引かない（どちらも link_label_key。タグを残した行から取り出したラベルで確かめる）
                     label = labelled.group(1) if labelled else None
                     if label == "":
-                        label = text_part if LINK_LABEL_CONTENT.fullmatch(text_part) else None
-                    target = definitions.get(reference_label(label)) if label is not None else None
+                        label = text_part
+                    key = link_label_key(label) if label is not None else None
+                    target = definitions.get(key) if key is not None else None
                     if labelled is None or target is None:
                         following = line.find("[", found.start() + 1)
                         position = following if following != -1 else len(line)
