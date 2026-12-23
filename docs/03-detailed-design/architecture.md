@@ -2,7 +2,7 @@
 
 | 項目 | 内容 |
 | --- | --- |
-| 版 | 1.0（初版）。2026-12-06 に UD-10 で再確認し、共通基盤を実装中（§13.1 の 1〜5。3 の未知の状態は 6 で、5 の時計を進めても経過時間が変わらないことは 9 で確かめる） |
+| 版 | 1.0（初版）。2026-12-06 に UD-10 で再確認し、共通基盤を実装中（§13.1 の 1〜7。5 の時計を進めても経過時間が変わらないことは 9 で確かめる） |
 | 作成日 | 2026-11-16（技術情報の確認日 2026-11-16。Xcode・Swift の版は 2026-12-06 に再確認し、Xcode 27.2（27B52）・Swift 6.4.2 のままで §13.3 の確認と同じ SDK） |
 | 満たす要件 ID | FR-FIN-03、FR-REC-04・07、NFR-PWR-02、NFR-MNT-01〜05、SEC-NET-01・05・06、SEC-DAT-07、SEC-LOG-01〜05、SEC-PLT-04・05、SEC-INP-01・03、TST-GEN-01〜08、INV-01〜10 |
 | 関係する制約 | CON-01・04・07 |
@@ -11,7 +11,7 @@
 
 本書は、ほかの 5 文書が共通で使う土台（ターゲットの分割、共通の型、状態遷移、注入点、並行性、エラー、ログ、テストの規約）を定める。個別機能の型とアルゴリズムは関連文書にある。
 
-**本書のコード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（§13.3）。その後に変えた・足したコード片はビルドしていない（「断定しない事項」の表に挙げる）。実ファイルを作ったコード片には照合の印（`<!-- file: -->`・`<!-- excerpt: -->`）を付けてある（§2.2 の `Package.swift`、§3.1 の `Identifiers.swift`、§3.2 の `Failures.swift`、§4 の `AudioTimeline.swift`）。印のないコード片は、実ファイルがまだない。実装の作業で印を付ける（[README.md](README.md) §3）。
+**本書のコード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（§13.3）。その後に変えた・足したコード片はビルドしていない（「断定しない事項」の表に挙げる）。実ファイルを作ったコード片には照合の印（`<!-- file: -->`・`<!-- excerpt: -->`）を付けてある（§2.2 の `Package.swift`、§3.1 の `Identifiers.swift`、§3.2 の `Failures.swift`、§4 の `AudioTimeline.swift`、§5.2 の `MeetingStateMachine.swift`、§11.1 の `MeetingStateMachineTests.swift`）。印のないコード片は、実ファイルがまだない。実装の作業で印を付ける（[README.md](README.md) §3）。
 
 ---
 
@@ -347,10 +347,32 @@ public enum PersistedField: String, Sendable, CaseIterable {
     case meetingID = "meeting_id"
     case sequenceNo = "sequence_no"
     case status
+    case stopReason = "stop_reason"
+    case finalizationMode = "finalization_mode"
     case title
     case sampleRange = "sample_range"
     case gap
     case route
+}
+
+extension PersistedField {
+    /// 永続データの文字列 1 つを、閉じた列挙型の値として読む。未知の文字列も、文字列でない値（数値・null など）も、
+    /// この項目の invalidValue にする（SEC-INP-03、TST-RCV-04）。DecodingError だけを写さない: do の中は単一の値の復号だけ
+    /// なので、どの失敗もこの項目の値が読めないことを示す（ChunkSequence と同じ）
+    func decodeValue<Value: RawRepresentable>(
+        from decoder: any Decoder,
+    ) throws(PersistedDataError) -> Value where Value.RawValue == String {
+        let text: String
+        do {
+            text = try decoder.singleValueContainer().decode(String.self)
+        } catch {
+            throw .invalidValue(field: self)
+        }
+        guard let value = Value(rawValue: text) else {
+            throw .invalidValue(field: self)
+        }
+        return value
+    }
 }
 ```
 
@@ -365,8 +387,9 @@ public enum PersistedField: String, Sendable, CaseIterable {
 
 `PersistedField` は、どの項目が不正だったかを示す閉じた列挙型で、ログにも書ける（§9）。値そのもの（タイトルや日時）は持たない。
 
-- 項目は、検証で使う 7 つに確定する（2026-12-06）。`meetingID`・`sequenceNo` は §3.1、`status` は §5.2 と [storage.md](storage.md) §3.1、`title`・`sampleRange`・`gap`・`route` は [storage.md](storage.md) §3.1 の `MeetingDocument.validated()` で使う。項目を足すときは、本書の列挙を同じ作業で直す。
+- 項目は、検証で使う 9 つに確定する（2026-12-06 に 7 つ、2026-12-23 に `stopReason`・`finalizationMode` を足した）。`meetingID`・`sequenceNo` は §3.1、`status` は §5.2 と [storage.md](storage.md) §3.1、`stopReason`・`finalizationMode` は §5.2、`title`・`sampleRange`・`gap`・`route` は [storage.md](storage.md) §3.1 の `MeetingDocument.validated()` で使う。項目を足すときは、本書の列挙を同じ作業で直す。
 - rawValue は英小文字と `_` だけにする（ログの欄の値になるため。TST-SEC-07）。
+- `decodeValue(from:)` は、rawValue が永続データの表記になる列挙型の `init(from:)` から呼ぶ内部の関数で、§5.2 の `MeetingStatus`・`StopReason`・`FinalizationMode` が使う。自動の合成の `init(from:)` は、未知の値で `DecodingError` を投げ、その説明文に不正な値がそのまま入る（「Cannot initialize … from invalid String value …」。2026-12-23 に Mac で確かめた）ので使わない（SEC-LOG-04、NS-A-10）。`MeetingID`・`ChunkSequence` は §3.1 の検証を持つので、この関数を使わない。
 - `LogSymbolSource`（§9.1）への準拠は、ログの型を作る §13.1 の 11 で足す。それまでは宣言に含めない（`LogSymbolSource` がまだないため）。
 
 ---
@@ -455,7 +478,7 @@ public struct AudioTimeline: Equatable, Sendable {
 
 ## 5. 会議の状態遷移
 
-満たす要件: FR-FIN-03、FR-INT-05、FR-STT-05、TST-GEN-06 ／ 決定: BD-ARC-01
+満たす要件: FR-FIN-02・03、FR-INT-05、FR-STT-05、TST-GEN-06 ／ 決定: BD-ARC-01
 
 ### 5.1 遷移の表
 
@@ -483,9 +506,11 @@ public struct AudioTimeline: Equatable, Sendable {
 
 ### 5.2 コード
 
+<!-- file: Packages/MinutesKit/Sources/MinutesDomain/MeetingStateMachine.swift -->
+
 ```swift
 /// 会議の状態（FR-FIN-03）。rawValue は永続データの表記
-public enum MeetingStatus: String, Sendable, CaseIterable, Codable, LogSymbolSource {
+public enum MeetingStatus: String, Sendable, CaseIterable, Codable {
     case recording
     case stopRequested = "stop_requested"
     case finalizing
@@ -493,20 +518,43 @@ public enum MeetingStatus: String, Sendable, CaseIterable, Codable, LogSymbolSou
     case transcribing
     case transcribed
 
-    /// 未知の状態（P2 の summarizing など）は DecodingError ではなく PersistedDataError にする（TST-RCV-04）。
-    /// 文字列でない値（数値・null など）で単一の値の復号が失敗した場合も、同じ失敗にする（§3.1 の MeetingID と同じ形。
-    /// DecodingError だけを写さない: do の中は単一の値の復号だけなので、どの失敗もこの項目の値が読めないことを示す）
+    /// 未知の状態（P2 の summarizing など）と文字列でない値は、DecodingError ではなく PersistedDataError にする（TST-RCV-04）
     public init(from decoder: any Decoder) throws {
-        let text: String
-        do {
-            text = try decoder.singleValueContainer().decode(String.self)
-        } catch {
-            throw PersistedDataError.invalidValue(field: .status)
-        }
-        guard let value = MeetingStatus(rawValue: text) else {
-            throw PersistedDataError.invalidValue(field: .status)
-        }
-        self = value
+        self = try PersistedField.status.decodeValue(from: decoder)
+    }
+}
+
+/// 停止理由（FR-INT-05）。rawValue は永続データの表記
+public enum StopReason: String, Sendable, CaseIterable, Codable {
+    /// 利用者の停止操作
+    case manual
+    /// 中断したまま終了した会議を、起動時の復旧が止めた（storage.md §9）
+    case interruptionUnresumed = "interruption_unresumed"
+    /// 使える入力がない
+    case noInput = "no_input"
+    /// 保持の上限に達した。原因はすべて容量の不足
+    case diskFull = "disk_full"
+    /// 保持の上限に達した。原因がすべて容量の不足とは判定できない
+    case writeFailed = "write_failed"
+    /// 録音中に終了した会議を、起動時の復旧が止めた（storage.md §9）
+    case terminated
+
+    /// 未知の理由と文字列でない値の扱いは MeetingStatus と同じ
+    public init(from decoder: any Decoder) throws {
+        self = try PersistedField.stopReason.decodeValue(from: decoder)
+    }
+}
+
+/// 確定方式（FR-FIN-02）。rawValue は永続データの表記
+public enum FinalizationMode: String, Sendable, CaseIterable, Codable {
+    /// Finalization Barrier を通過した確定
+    case barrier
+    /// 欠落を承知した例外確定
+    case acknowledgedLoss = "acknowledged_loss"
+
+    /// 未知の方式と文字列でない値の扱いは MeetingStatus と同じ
+    public init(from decoder: any Decoder) throws {
+        self = try PersistedField.finalizationMode.decodeValue(from: decoder)
     }
 }
 
@@ -581,7 +629,9 @@ public enum MeetingStateMachine {
 }
 ```
 
-`StopReason`（6 種）と `FinalizationMode`（`barrier`・`acknowledged_loss`）は、`MeetingStatus` と同じ形の列挙型で、rawValue が永続データの表記になる。
+- `StopReason`（6 種）と `FinalizationMode`（`barrier`・`acknowledged_loss`）は、`MeetingStatus` と同じ形の列挙型で、rawValue が永続データの表記になる。未知の値は、`meeting.json` では復号の時点で、DB では読むときの変換で `PersistedDataError.invalidValue`（項目は `status`・`stop_reason`・`finalization_mode`）にする（[storage.md](storage.md) §3.3）。
+- `LogSymbolSource`（§9.1）への準拠は、ログの型を作る §13.1 の 11 で、ログの欄に出す `MeetingStatus`（`meeting_status_changed` の `state`）と `StopReason`（`recording_stopped` の `reason`）に足す。それまでは宣言に含めない（`LogSymbolSource` がまだないため。§3.2 と同じ）。`FinalizationMode` は欄に出さないので準拠させない。
+- `MeetingTransition` に公開の初期化を足さない。`MinutesDomain` の外では `reduce` の戻り値としてしか遷移を得られず、`reduce` が返した遷移だけを保存する決まり（§5.3）を型で支える。
 
 ### 5.3 サービスの決まり
 
@@ -1258,12 +1308,16 @@ public struct AppLogger: LogSink {
 | 名前 | `@Test("TST-AUD-01 日本語で振る舞いを書く")` の形で、表示名の先頭に要件 ID を置く（TST-GEN-03）。対応する TST がない場合は FR・NFR・SEC・INV の ID を置く |
 | まとまり | `@Suite("領域（要件 ID の群）")`。1 つの型・関数につき 1 つの Suite |
 | 構成 | AAA（Arrange / Act / Assert）。1 つのテストで確かめる振る舞いは 1 つ |
-| 状態遷移 | 表（状態 × 事象 → 次の状態）を配列で持ち、**全状態 × 全事象を回して、表にない組み合わせが拒否されること**まで確かめる（TST-GEN-06。下の例） |
+| 状態遷移 | 表（状態 × 事象 → 次の状態と副作用の並び）を配列で持ち、`@Test(arguments:)` に全状態と全事象を渡して、**表にない組み合わせが拒否されること**まで確かめる（TST-GEN-06。下の例）。次の状態だけを比べない（同じ状態へ進む別の遷移の取り違えや、副作用の抜けを見つけられない） |
 | 時刻・ID・乱数 | `MinutesTestSupport` の差し替えだけを使う。`Task.sleep`・`Date()`・`UUID()`・乱数は静的解析が禁止している（テストコードにも適用） |
 | ファイル | テストごとに `TemporaryDirectory()` を作り、`defer { directory.remove() }` で消す（TST-GEN-02） |
 | 並列 | Swift Testing は並列に走る。テストの間で状態を共有しない。`static var` を書き換えない |
 | 音声 | 合成した信号だけを使う（TST-GEN-08。[recording.md](recording.md) §11） |
 | 実行 | Mac 上の `swift test` と、シミュレータの両方（TST-CI-02、BD-DEV-04） |
+
+例（会議の状態遷移のテストの全文）:
+
+<!-- file: Packages/MinutesKit/Tests/MinutesDomainTests/MeetingStateMachineTests.swift -->
 
 ```swift
 import MinutesDomain
@@ -1271,43 +1325,115 @@ import Testing
 
 @Suite("会議の状態遷移（FR-FIN-03）")
 struct MeetingStateMachineTests {
+    /// 許される遷移（architecture.md §5.1 の表の 1 行）
     struct Row: Sendable {
         let from: MeetingStatus
         let event: MeetingEvent
         let next: MeetingStatus
+        let effects: [MeetingEffect]
     }
 
-    static let events: [MeetingEvent] = [.stopRequested(.manual), .finalizationStarted, .barrierPassed, .barrierFailed]
-        + [.lossAcknowledged, .transcriptionStarted(basedOn: nil), .transcriptionPartiallyFailed, .transcriptionCompleted]
-
-    static let allowed: [Row] = [
-        Row(from: .recording, event: .stopRequested(.manual), next: .stopRequested),
-        Row(from: .stopRequested, event: .finalizationStarted, next: .finalizing),
-        Row(from: .finalizing, event: .barrierPassed, next: .finalized),
-        Row(from: .finalizing, event: .barrierFailed, next: .stopRequested),
-        Row(from: .stopRequested, event: .lossAcknowledged, next: .finalized),
-        Row(from: .finalized, event: .transcriptionStarted(basedOn: nil), next: .transcribing),
-        Row(from: .transcribed, event: .transcriptionStarted(basedOn: nil), next: .transcribing),
-        Row(from: .transcribing, event: .transcriptionPartiallyFailed, next: .transcribing),
-        Row(from: .transcribing, event: .transcriptionCompleted, next: .transcribed),
+    static let events: [MeetingEvent] = [
+        .stopRequested(.manual),
+        .finalizationStarted,
+        .barrierPassed,
+        .barrierFailed,
+        .lossAcknowledged,
+        .transcriptionStarted(basedOn: nil),
+        .transcriptionPartiallyFailed,
+        .transcriptionCompleted,
     ]
 
-    @Test("TST-FIN-03 表にある遷移は許され、表にない組み合わせはすべて拒否される")
-    func table() {
-        for state in MeetingStatus.allCases {
-            for event in Self.events {
-                let expected = Self.allowed.first { $0.from == state && $0.event == event }?.next
-                #expect(MeetingStateMachine.reduce(state, event, currentVersion: nil)?.next == expected)
-            }
-        }
+    static let allowed: [Row] = [
+        Row(
+            from: .recording, event: .stopRequested(.manual), next: .stopRequested,
+            effects: [
+                .recordStopReason(.manual), .persistStatus(.stopRequested),
+                .cancelInterruptionNotice, .deactivateAudioSession,
+            ],
+        ),
+        Row(
+            from: .stopRequested, event: .finalizationStarted, next: .finalizing,
+            effects: [.persistStatus(.finalizing), .evaluateBarrier],
+        ),
+        Row(
+            from: .finalizing, event: .barrierPassed, next: .finalized,
+            effects: [
+                .recordFinalization(.barrier), .persistStatus(.finalized),
+                .evaluateTranscriptionStart, .reviewProtection,
+            ],
+        ),
+        Row(
+            from: .finalizing, event: .barrierFailed, next: .stopRequested,
+            effects: [.persistStatus(.stopRequested)],
+        ),
+        Row(
+            from: .stopRequested, event: .lossAcknowledged, next: .finalized,
+            effects: [
+                .recordFinalization(.acknowledgedLoss), .persistStatus(.finalized),
+                .evaluateTranscriptionStart, .reviewProtection,
+            ],
+        ),
+        Row(
+            from: .finalized, event: .transcriptionStarted(basedOn: nil), next: .transcribing,
+            effects: [.persistStatus(.transcribing)],
+        ),
+        Row(
+            from: .transcribed, event: .transcriptionStarted(basedOn: nil), next: .transcribing,
+            effects: [.persistStatus(.transcribing)],
+        ),
+        Row(from: .transcribing, event: .transcriptionPartiallyFailed, next: .transcribing, effects: []),
+        Row(
+            from: .transcribing, event: .transcriptionCompleted, next: .transcribed,
+            effects: [.persistStatus(.transcribed), .reviewProtection],
+        ),
+    ]
+
+    @Test(
+        "TST-FIN-03 TST-GEN-06 表にある遷移は許され、次の状態と副作用が表のとおりになる。表にない組み合わせはすべて拒否される（FR-FIN-03）",
+        arguments: MeetingStatus.allCases, events,
+    )
+    func table(state: MeetingStatus, event: MeetingEvent) {
+        // Arrange
+        let expected = Self.allowed.first { $0.from == state && $0.event == event }
+        // Act
+        let transition = MeetingStateMachine.reduce(state, event, currentVersion: nil)
+        // Assert
+        #expect(transition?.next == expected?.next)
+        #expect(transition?.effects == expected?.effects)
     }
 
-    @Test("TST-GEN-05 元の版が現在の版と合わない文字起こしの開始（遅れて届いた重複）は拒否される")
-    func staleTranscriptionStart() {
-        let duplicate = MeetingStateMachine.reduce(.transcribed, .transcriptionStarted(basedOn: nil), currentVersion: 1)
-        let retry = MeetingStateMachine.reduce(.transcribed, .transcriptionStarted(basedOn: 1), currentVersion: 1)
-        #expect(duplicate == nil)
-        #expect(retry?.next == .transcribing)
+    @Test(
+        "TST-INT-07 停止の遷移は、どの理由でも停止理由の記録・中断通知の取り消し・セッションの無効化を順に指示する（FR-INT-05）",
+        arguments: StopReason.allCases,
+    )
+    func stopEffects(reason: StopReason) {
+        // Arrange は引数で与える
+        // Act
+        let transition = MeetingStateMachine.reduce(.recording, .stopRequested(reason), currentVersion: nil)
+        // Assert
+        let effects: [MeetingEffect] = [
+            .recordStopReason(reason), .persistStatus(.stopRequested),
+            .cancelInterruptionNotice, .deactivateAudioSession,
+        ]
+        #expect(transition?.next == .stopRequested)
+        #expect(transition?.effects == effects)
+    }
+
+    @Test(
+        "TST-GEN-05 元の版が現在の版と合わない文字起こしの開始（遅れて届いた重複）は拒否され、合う開始は受け付ける（FR-STT-05）",
+        arguments: [MeetingStatus.finalized, .transcribed],
+    )
+    func staleTranscriptionStart(state: MeetingStatus) {
+        // Arrange は引数で与える
+        // Act
+        let first = MeetingStateMachine.reduce(state, .transcriptionStarted(basedOn: nil), currentVersion: 1)
+        let older = MeetingStateMachine.reduce(state, .transcriptionStarted(basedOn: 1), currentVersion: 2)
+        let current = MeetingStateMachine.reduce(state, .transcriptionStarted(basedOn: 2), currentVersion: 2)
+        // Assert
+        #expect(first == nil)
+        #expect(older == nil)
+        #expect(current?.next == .transcribing)
     }
 }
 ```
@@ -1358,7 +1484,7 @@ struct MeetingStateMachineTests {
 | NS-A-07 | actor の外へ参照型（`AVAudioPCMBuffer`・SQLite の接続・`FileHandle`）を渡さない | Swift 6 の検査（`Sendable` でない値は渡せない）。`@unchecked Sendable` を足す PR は理由をレビューする |
 | NS-A-08 | `@unchecked Sendable`・`nonisolated(unsafe)` を使うのは、リングバッファ（[recording.md](recording.md) §4）と、継続処理タスクの受け渡し（[transcription.md](transcription.md) §9）の 2 か所に限る。SQLite の接続には付けない（actor の中だけで持てることを確かめた。[storage.md](storage.md) §4.2） | レビュー。`grep` で数える |
 | NS-A-09 | UI テスト用の差し替えを Release に含めない。`#if DEBUG` の外で `-uiTest…` の引数を読まない | 単体（`isDebugBuild: false` で本番の構成になること） |
-| NS-A-10 | 永続データの `Codable` を自動生成に任せない。値の範囲を持つ型（ID・連番・状態・サンプルの範囲）は、検証つきの初期化を書く | 単体（範囲外・未知の値の拒否。TST-RCV-04） |
+| NS-A-10 | 永続データの `Codable` を自動生成に任せない。値の範囲を持つ型（ID・連番・状態・停止理由・確定方式・サンプルの範囲）は、検証つきの初期化を書く（文字列の列挙型は `PersistedField.decodeValue`。§3.2） | 単体（範囲外・未知の値の拒否。TST-RCV-04） |
 
 ---
 
@@ -1374,10 +1500,10 @@ struct MeetingStateMachineTests {
 | --- | --- | --- | --- |
 | 1 | 会議 ID の検証 | UUID の形式でない文字列（`../`・大文字・35 文字・空）が拒否される | TST-SEC-06 |
 | 2 | 連番の検証 | −1・1,000,000 が拒否され、7 のファイル名が `000007` になる | TST-SEC-06 |
-| 3 | 範囲外の値のデコード | 範囲外の連番・不正な会議 ID・未知の状態・文字列でない状態（数値・null など）を含む JSON が、クラッシュせず `PersistedDataError` になる。未知の状態と文字列でない状態は、`MeetingStatus`（§5.2）を作る 6 で確かめる（3 の時点では状態の型がない） | TST-RCV-04 |
+| 3 | 範囲外の値のデコード | 範囲外の連番・不正な会議 ID・未知の状態・文字列でない状態（数値・null など）を含む JSON が、クラッシュせず `PersistedDataError` になる。未知の状態と文字列でない状態は、`MeetingStatus`（§5.2）を作る 6 で確かめた（3 の時点では状態の型がない） | TST-RCV-04 |
 | 4 | 時間軸の境界 | §4 の表の 4 つの値。空白が 2 つある場合。長さが不明な空白 | TST-AUD-06 |
 | 5 | 経過時間 | 累積サンプル数と閉じた空白の合計だけで決まる。時計を進めても変わらない（時計の部分は、手動の時計を作る 9 で確かめる。5 の時点では手動の時計がない） | FR-REC-06 |
-| 6 | 会議の状態遷移の網羅 | 全状態 × 全事象。表の 9 行だけが許される。あわせて 3 の残り（未知の状態の文字列と、文字列でない状態（数値・null など）が `PersistedDataError.invalidValue(field: .status)` になる。`DecodingError` にならない） | TST-FIN-03、TST-RCV-04 |
+| 6 | 会議の状態遷移の網羅 | 全状態 × 全事象。表の 9 行だけが許され、次の状態と副作用の並びが §5.1 の表のとおりになる（確定方式の取り違えや、副作用の抜けも見つける）。あわせて 3 の残り（未知の状態の文字列と、文字列でない状態（数値・null など）が `PersistedDataError.invalidValue(field: .status)` になる。`DecodingError` にならない。停止理由・確定方式も同じ）と、3 つの列挙型の永続データの表記 | TST-FIN-03、TST-GEN-06、TST-RCV-04 |
 | 7 | 停止の副作用 | 6 つの停止理由（`manual`・`interruption_unresumed`・`no_input`・`disk_full`・`write_failed`・`terminated`）のそれぞれで、理由の記録・中断通知の取り消し・セッションの無効化が指示される | TST-INT-07 |
 | 8 | 世代番号 | 進めた後は、前の世代と一致しない | TST-GEN-05 |
 | 9 | 手動の時計 | 進めた分だけ進む。壁時計だけを動かしても単調時計は変わらない | TST-GEN-01 |
@@ -1426,30 +1552,31 @@ struct MeetingStateMachineTests {
 
 | 要件 | テスト（Suite / 表示名の先頭） | 置き場所 | 状態 |
 | --- | --- | --- | --- |
-| FR-FIN-03、TST-FIN-03 | 会議の状態遷移 / TST-FIN-03 表にある遷移は許され… | MinutesDomainTests | 未実装 |
-| FR-INT-05、TST-INT-07 | 会議の状態遷移 / TST-INT-07 停止の遷移は停止理由の記録を指示する | MinutesDomainTests | 未実装 |
+| FR-FIN-03、TST-FIN-03 | 会議の状態遷移（FR-FIN-03） / TST-FIN-03 TST-GEN-06 表にある遷移は許され、次の状態と副作用が表のとおりになる。表にない組み合わせはすべて拒否される（FR-FIN-03）。会議の状態・停止理由・確定方式の表記（SEC-INP-03） / FR-FIN-03 会議の状態は決めた 6 つの表記で符号化され、復号すると同じ値に戻る（SEC-INP-03） | MinutesDomainTests（`MeetingStateMachineTests`・`MeetingStatusTests`） | 一部通過（2026-12-23。Mac の `swift test` とシミュレータ。状態遷移の部分。TST-FIN-03 のうち、例外確定の `lossRecord`・承認日時・保存された確定方式は、確定の実装（[storage.md](storage.md) §13）で確かめる） |
+| FR-FIN-02 | 会議の状態・停止理由・確定方式の表記（SEC-INP-03） / FR-FIN-02 確定方式は決めた 2 つの表記で符号化され、復号すると同じ値に戻る（SEC-INP-03） | MinutesDomainTests（`MeetingStatusTests`） | 一部通過（2026-12-23。Mac の `swift test` とシミュレータ。確定方式の表記の部分。どちらの方式の記録を指示するかは上の行の表のテスト。確定の手順は [storage.md](storage.md) §13） |
+| FR-INT-05、TST-INT-07 | 会議の状態遷移（FR-FIN-03） / TST-INT-07 停止の遷移は、どの理由でも停止理由の記録・中断通知の取り消し・セッションの無効化を順に指示する（FR-INT-05）。会議の状態・停止理由・確定方式の表記（SEC-INP-03） / FR-INT-05 停止理由は決めた 6 つの表記で符号化され、復号すると同じ値に戻る（SEC-INP-03） | MinutesDomainTests（`MeetingStateMachineTests`・`MeetingStatusTests`） | 一部通過（2026-12-23。Mac の `swift test` とシミュレータ。指示の部分。録音の側の停止の並びは [recording.md](recording.md) §12。停止理由と検出時刻がメタデータに残ることは、保存の実装（[storage.md](storage.md) §5 の停止の行。対応表の行は §1 の 6 の再確認で足す。PROGRESS.md §2）、書き出しの目録（[export.md](export.md) §10.1 の 9）、実機（DV-INT-12）で確かめる） |
 | FR-REC-04、INV-08、TST-AUD-06 | 時間軸（INV-08） / TST-AUD-06 空白の直前で終わる区間には空白を足さず、再開後のサンプルを含む区間には足す（FR-REC-04・INV-08）、TST-AUD-06 空白が 2 つあれば、位置の前後で足す空白が変わる（FR-REC-04・INV-08）、TST-AUD-06 空白は位置の昇順に並べて持つ（FR-REC-04）、TST-AUD-06 長さが不明な空白は 0 ms として数え、前の時刻を変えない（FR-REC-04・INV-08） | MinutesDomainTests（`AudioTimelineTests`） | 通過（2026-12-07。Mac の `swift test` とシミュレータ。壁時計を動かしても Chunk の位置が変わらないことは、録音の結合テスト（[recording.md](recording.md) §11.1 の 16）で確かめる） |
 | FR-REC-06 | 時間軸（INV-08） / FR-REC-06 経過時間は累積サンプル数と閉じた空白の合計だけで決まる（INV-08） | MinutesDomainTests（`AudioTimelineTests`） | 一部通過（2026-12-07。Mac の `swift test` とシミュレータ。時計を進めても変わらないことは §13.1 の 9 で足す） |
 | SEC-INP-01、TST-SEC-06 | ID と検証 / TST-SEC-06 UUID の形式でない文字列は拒否される（SEC-INP-01）、TST-SEC-06 小文字の UUID は受け付け、同じ表記に戻る（SEC-INP-01）。ID と検証 ── 連番 / TST-SEC-06 範囲外の連番（−1・1,000,000）は拒否される（SEC-INP-01）、TST-SEC-06 境界の 0 と 999,999 は受け付ける（SEC-INP-01）、TST-SEC-06 ファイル名の部品は 6 桁のゼロ埋めになる（SEC-INP-01） | MinutesDomainTests（`MeetingIDTests`・`ChunkSequenceTests`） | 通過（会議 ID は 2026-12-02、連番は 2026-12-06。Mac の `swift test` とシミュレータ） |
 | FR-REC-03 | ID と検証 ── 連番 / FR-REC-03 連番は文字列の順ではなく数値の大小で並ぶ | MinutesDomainTests（`ChunkSequenceTests`） | 通過（2026-12-06。Mac の `swift test` とシミュレータ） |
-| SEC-INP-03、TST-RCV-04 | ID と検証 / TST-RCV-04 不正な会議 ID を含む永続データはクラッシュせず PersistedDataError になる（SEC-INP-03）、TST-RCV-04 文字列でない会議 ID（数値・null・真偽値・オブジェクト）を含む永続データは PersistedDataError になる（SEC-INP-03）、SEC-INP-03 会議 ID は小文字の文字列で符号化され、復号すると同じ値に戻る。ID と検証 ── 連番 / TST-RCV-04 範囲外の連番を含む永続データはクラッシュせず PersistedDataError になる（SEC-INP-03）、TST-RCV-04 整数でない連番（文字列・null・小数・Int に収まらない数）を含む永続データは PersistedDataError になる（SEC-INP-03）、SEC-INP-03 連番は整数で符号化され、復号すると同じ値に戻る | MinutesDomainTests（`MeetingIDTests`・`ChunkSequenceTests`） | 一部通過（2026-12-06。Mac の `swift test` とシミュレータ。会議 ID・連番の部分。型の違う値の 2 件は 2026-12-12 に Mac とシミュレータで通過。未知の状態と文字列でない状態は §13.1 の 6 で足す） |
+| SEC-INP-03、TST-RCV-04 | ID と検証 / TST-RCV-04 不正な会議 ID を含む永続データはクラッシュせず PersistedDataError になる（SEC-INP-03）、TST-RCV-04 文字列でない会議 ID（数値・null・真偽値・オブジェクト）を含む永続データは PersistedDataError になる（SEC-INP-03）、SEC-INP-03 会議 ID は小文字の文字列で符号化され、復号すると同じ値に戻る。ID と検証 ── 連番 / TST-RCV-04 範囲外の連番を含む永続データはクラッシュせず PersistedDataError になる（SEC-INP-03）、TST-RCV-04 整数でない連番（文字列・null・小数・Int に収まらない数）を含む永続データは PersistedDataError になる（SEC-INP-03）、SEC-INP-03 連番は整数で符号化され、復号すると同じ値に戻る。会議の状態・停止理由・確定方式の表記（SEC-INP-03） / TST-RCV-04 未知の状態・停止理由・確定方式を含む永続データはクラッシュせず PersistedDataError になる（SEC-INP-03）、TST-RCV-04 文字列でない状態・停止理由・確定方式（数値・null・真偽値・オブジェクト）を含む永続データも PersistedDataError になる（SEC-INP-03） | MinutesDomainTests（`MeetingIDTests`・`ChunkSequenceTests`・`MeetingStatusTests`） | 一部通過（会議 ID・連番は 2026-12-06、型の違う値は 2026-12-12、状態・停止理由・確定方式は 2026-12-23。Mac の `swift test` とシミュレータ。壊れた `meeting.json` の扱いは保存（[storage.md](storage.md) §13）で確かめる。会議がエラーとして表示されることは画面の実装で確かめる（[ui.md](ui.md) §4.4 の印「読み込めません」。対応表の行は §1 の 10 の再確認で足す。PROGRESS.md §2）） |
 | SEC-LOG-02・03、TST-SEC-07 | ログ / TST-SEC-07 欄は閉じた列挙型と数値だけから… | MinutesDomainTests | 未実装 |
 | SEC-LOG-04 | エラー / SEC-LOG-04 エラーの値は文字列・パス・日時を持たない | MinutesDomainTests | 未実装 |
 | NFR-UX-04 | エラー / NFR-UX-04 すべての分類が問題の種類に写る | MinutesDomainTests | 未実装 |
 | TST-GEN-01 | 差し替え / TST-GEN-01 手動の時計は進めた分だけ進む | MinutesDomainTests | 未実装 |
 | TST-GEN-05 | 共通の型 / TST-GEN-05 世代を進めると前の世代と一致しない | MinutesDomainTests | 未実装 |
-| TST-GEN-05 | 会議の状態遷移 / TST-GEN-05 元の版が現在の版と合わない文字起こしの開始… | MinutesDomainTests | 未実装 |
+| FR-STT-05、TST-GEN-05 | 会議の状態遷移（FR-FIN-03） / TST-GEN-05 元の版が現在の版と合わない文字起こしの開始（遅れて届いた重複）は拒否され、合う開始は受け付ける（FR-STT-05） | MinutesDomainTests（`MeetingStateMachineTests`） | 通過（2026-12-23。Mac の `swift test` とシミュレータ） |
 | TST-GEN-07 | 差し替え / TST-GEN-07 連番の ID は同じ順序で同じ値を返す | MinutesDomainTests | 未実装 |
 | TST-GEN-02 | 各結合テストが `TemporaryDirectory` を使う（[storage.md](storage.md) §12） | MinutesStorageTests | 未実装 |
 | TST-GEN-04 | 各サービスのテストが差し替えだけで動く（各文書） | MinutesApplicationTests | 未実装 |
-| TST-GEN-06 | 状態遷移の表形式のテスト（本書・[recording.md](recording.md)・[transcription.md](transcription.md)） | MinutesDomainTests | 未実装 |
+| TST-GEN-06 | 状態遷移の表形式のテスト（本書・[recording.md](recording.md)・[transcription.md](transcription.md)） | MinutesDomainTests | 一部通過（2026-12-23。会議の状態遷移は、上の TST-FIN-03 の行の表のテスト。録音セッションとジョブは各文書の実装で書く） |
 | TST-GEN-08 | 合成音声の生成（[recording.md](recording.md) §11） | MinutesAudioTests | 未実装 |
 | SEC-NET-01、TST-SEC-01 | 通信 / TST-SEC-01 全工程を通しても通信の要求が 0 件 | MinutesMobileTests | 未実装 |
 | SEC-NET-01・03 | 実機試験 TST-SEC-02・TST-DEV-07（App プライバシーレポートで本アプリの通信先が 0 件。§13.2） | 実機 | 未実施 |
 | TST-CI-08 | 起動の引数 / TST-CI-08 Release では引数があっても本番の構成になる | MinutesApplicationTests | 未実装 |
 | SEC-LOG-01 | 規則 `no_print_logging`・`no_direct_logger`（[dev-environment.md](dev-environment.md) §6） | 静的解析 | 通過 |
 | SEC-NET-05・06、SEC-PLT-04・05、SEC-DAT-07 | 設定の検査・依存の検査・規則 `no_webkit`・`no_direct_user_defaults`（[dev-environment.md](dev-environment.md) §6・§8・§9） | 静的解析 | 通過（自己試験） |
-| NFR-MNT-01 | `Package.swift` の言語モード（`swiftLanguageModes: [.v6]`）と警告の設定（`.treatAllWarnings(as: .error)`。§2.2）でのビルドとテスト。専用のテストはなく、`check.sh` の手順 6（アプリのビルドが Package を含む）と手順 7（Package のテスト 17 件。`MinutesDomainTests`。Mac とシミュレータ）で確かめる | ビルド | 通過（2026-12-12。手順 6・7。[dev-environment.md](dev-environment.md) §4.1 の手順 7 の行と同じ実行） |
+| NFR-MNT-01 | `Package.swift` の言語モード（`swiftLanguageModes: [.v6]`）と警告の設定（`.treatAllWarnings(as: .error)`。§2.2）でのビルドとテスト。専用のテストはなく、`check.sh` の手順 6（アプリのビルドが Package を含む）と手順 7（Package のテスト 25 件。`MinutesDomainTests`。Mac とシミュレータ）で確かめる | ビルド | 通過（2026-12-23。手順 6・7。[dev-environment.md](dev-environment.md) §4.1 の手順 7 の行と同じ実行） |
 
 ---
 
@@ -1482,7 +1609,7 @@ struct MeetingStateMachineTests {
 | アプリターゲット（既定の分離が MainActor）に置くアダプタの `nonisolated` の書き方 | アプリターゲットではビルドしていない（一時の Package で確かめたのは Package 側だけ） | 共通基盤の実装 |
 | 型付きの `throws` を protocol の要件に使った場合の、差し替えの書きやすさ | `FreeSpaceProviding` の 1 つでだけ確かめた | 共通基盤の実装。書きにくければ `Result` を返す形に改める |
 | Mac 上の `swift test` と、シミュレータ・実機で結果が一致する | Mac とシミュレータは確かめた（2026-12-02 から。`MinutesDomainTests` が Mac の `swift test` とシミュレータ（`scripts/check.sh` の手順 7）の両方で通る）。実機では実行していない | シミュレータ: 各単位の手順 7。実機: 各実機試験 |
-| 2026-11-27・28 と 12-13 に変えたコード片（§7.2 の `RecordingPipelineSkeleton` の `deinit`、§8.1 の `RecordingStartFailure`・`RecordingIssue`、§8.2 の写像。12-13 に変えた §5.2 の `MeetingStatus.init(from:)`（文字列でない値も `PersistedDataError` にする））がビルドできる | ビルドしていない | 共通基盤の実装（§5.2 は §13.1 の 6） |
+| 2026-11-27・28 に変えたコード片（§7.2 の `RecordingPipelineSkeleton` の `deinit`、§8.1 の `RecordingStartFailure`・`RecordingIssue`、§8.2 の写像）がビルドできる | ビルドしていない（12-13 に変えた §5.2 は、2026-12-23 の実装でビルドとテストを通した） | 共通基盤の実装 |
 | §11.2 の直し方で、2 つの検査が両立する | 確かめた（2026-12-02）。直した設定で `MeetingIDTests` と Package.swift が整形・静的解析の両方を通る。SwiftFormat は関数呼び出しの複数行の引数にも末尾カンマを付ける（SwiftLint の `trailing_comma` はコレクションだけが対象で、矛盾しない） | — |
 
 ---
