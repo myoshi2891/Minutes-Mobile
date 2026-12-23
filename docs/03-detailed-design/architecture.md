@@ -1037,7 +1037,8 @@ public enum RecordingIssue: Equatable, Sendable {
 | 空き容量の段階 2 | `storage_critical` | 保存済みの分は無事。あと約 N 分で新しい音声を保存できなくなる（中断中にも出るので、「録音は続いている」と言わない） |
 | 空き容量の段階 3（`StorageFailure` で Chunk をメモリに保持） | `chunk_unsaved` | 録音は続いている。保持中の分は終了すると失われる |
 | 物理的な限界（`disk_full`・`write_failed` で停止） | `storage_exhausted` | 停止した。保持中の分は終了すると失われる |
-| `FinalizationBlocker`（1 つ以上。`unresolvedInterruptions` 以外を 1 つでも含む） | `finalization_blocked` | 欠けている範囲を示す |
+| `FinalizationBlocker`（1 つ以上。`unresolvedInterruptions`・`sealingInProgress` 以外を 1 つでも含む） | `finalization_blocked` | 欠けている範囲を示す |
+| `FinalizationBlocker` が `sealingInProgress` だけ、または `sealingInProgress` と `unresolvedInterruptions` だけ | `finalization_saving_in_progress` | 「欠けている」「保存時と一致しない」と言わず、承認を求めない。保存の途中の録音があり、保存が終わってから確認し直す。保存の途中の分を無事とも言わない |
 | `FinalizationBlocker` が `unresolvedInterruptions` だけ | `finalization_interruption_unresolved` | 「欠けている」「保存時と一致しない」と言わない（Barrier はほかの理由を見つけていない）。長さが分からない中断があり、確定するとその後の時刻が正確でなくなる |
 | `PersistedDataError`（会議の読み込み） | `unreadable_meeting` | 録音のファイルは残っている |
 | 復旧で `recording` の会議を検出 | `recovered_after_termination` | 保存済みの分は無事。直近の未保存分は失われた可能性がある |
@@ -1510,7 +1511,7 @@ struct MeetingStateMachineTests {
 | 10 | 連番の ID | 同じ順序で同じ UUID が出る。版と variant の位置が UUID として正しい | TST-GEN-07 |
 | 11 | ログの文字列化 | 欄が「鍵=値」の並びになる。全イベント名・全欄の鍵が ASCII の英小文字と `_` だけである | TST-SEC-07 |
 | 12 | エラーの値の検査 | すべてのエラーの型を `Mirror` でたどり、`String`・`URL`・`Date` の値を持たないこと | SEC-LOG-04 |
-| 13 | 問題への写像の網羅 | すべてのエラーの分類が、いずれかの `ProblemKind` に写る。`FinalizationBlocker` が `unresolvedInterruptions` だけなら `finalization_interruption_unresolved`、ほかの理由を 1 つでも含めば `finalization_blocked` に写る | NFR-UX-04 |
+| 13 | 問題への写像の網羅 | すべてのエラーの分類が、いずれかの `ProblemKind` に写る。`FinalizationBlocker` が `unresolvedInterruptions` だけなら `finalization_interruption_unresolved`、`sealingInProgress` だけ・`sealingInProgress` と `unresolvedInterruptions` だけなら `finalization_saving_in_progress`、それ以外の理由を 1 つでも含めば `finalization_blocked` に写る | NFR-UX-04 |
 | 14 | 起動の引数 | `isDebugBuild: false` では常に本番の構成。不正な値・一時領域の外のパスは「不正」 | TST-CI-08 |
 | 15 | 通信ゼロ | 差し替えた構成で録音から書き出しまでを通し、URL 読み込みの差し替え（`URLProtocol`）への要求が 0 件 | TST-SEC-01 |
 
@@ -1590,7 +1591,7 @@ struct MeetingStateMachineTests {
 | --- | --- | --- |
 | 型・protocol の名称と、Package のターゲット分割を確定する | ターゲットを 7 つに分けた。注入点の protocol・本番の実装・差し替えの名前を確定した | §2・§6 |
 | 録音パイプラインを起こす合図の方式を確定する（§4） | 周期的な合図（100 ms）を非同期の列で受け取る。停止・割り込みの排出は合図を待たない | §7.2 |
-| エラー分類の列挙と、利用者向けの文言への写像を確定する（§8） | 7 つの型に分類し、33 種の問題の種類へ網羅的に写す。文言は ui.md §6 | §8 |
+| エラー分類の列挙と、利用者向けの文言への写像を確定する（§8） | 7 つの型に分類し、34 種の問題の種類へ網羅的に写す。文言は ui.md §6 | §8 |
 | 型付きログのイベント一覧と、各値の privacy 指定を確定する（BD-ARC-06） | 41 イベント。名前と欄は public、会議 ID はハッシュで伏せる | §9 |
 | 要件 ID ↔ テストの対応表を文書ごとに作る | 本書の対応表を作った。ほかの 5 文書もそれぞれ持つ | §14 |
 

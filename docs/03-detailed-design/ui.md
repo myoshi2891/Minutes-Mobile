@@ -205,12 +205,12 @@
 
 | 順 | 要素 | 内容 |
 | --- | --- | --- |
-| 1 | 問題 `finalization_blocked` の 3 点（理由が `unresolvedInterruptions` だけのときは `finalization_interruption_unresolved`。録音が欠けた・壊れたと読める文を出さない。§6） | — |
+| 1 | 問題 `finalization_blocked` の 3 点（理由が `unresolvedInterruptions` だけのときは `finalization_interruption_unresolved`、`sealingInProgress` だけか、`sealingInProgress` と `unresolvedInterruptions` だけのときは `finalization_saving_in_progress`。どちらも、録音が欠けた・壊れたと読める文を出さない。§6） | — |
 | 2 | 確認中の表示 | 「録音を確認しています（120 件中 45 件）」と進み具合の棒（[storage.md](storage.md) §6.1） |
 | 3 | 理由の一覧 | `FinalizationBlocker` ごとに 1 行（下の表）。範囲が分かる場合は、時刻（`12:00〜12:30`）を添える |
 | 4 | 「再試行」 | 未保存の録音の保存をやり直してから、確認し直す（[storage.md](storage.md) §6.2） |
 | 5 | 「未保存分を書き出す」（未保存があるときだけ） | 緊急書き出し（[export.md](export.md) §7） |
-| 6 | 「欠けた部分を承知のうえで確定」（理由が `unresolvedInterruptions` だけのときは「中断の長さを不明のまま確定」。欠けた部分がないので、欠けを示す名前にしない） | 確認のダイアログへ |
+| 6 | 「欠けた部分を承知のうえで確定」（理由が `unresolvedInterruptions` だけのときは「中断の長さを不明のまま確定」。欠けた部分がないので、欠けを示す名前にしない）。**理由が `sealingInProgress` だけか、`sealingInProgress` と `unresolvedInterruptions` だけの間は、どちらの名前の操作も出さない**（承認する欠けがなく、保存の途中の録音がある間は例外確定が進まない。[storage.md](storage.md) §6.3 の①。残っている中断は 3 の一覧の行で示し、保存が終わって確認し直した結果の理由で、出す操作を決め直す。中断だけが残れば「中断の長さを不明のまま確定」） | 確認のダイアログへ |
 
 | 理由（`FinalizationBlocker`） | 文言 |
 | --- | --- |
@@ -476,7 +476,7 @@ public struct ProblemPresentation: Equatable, Sendable {
         case .recordingInterrupted, .inputLost, .chunkUnsaved, .storageExhausted, .storageCritical: .critical
         case .microphoneCloseUnconfirmed: .critical
         case .microphoneDenied, .recordingStartFailed, .audioDropped, .storageLow, .finalizationBlocked: .warning
-        case .finalizationInterruptionUnresolved: .warning
+        case .finalizationInterruptionUnresolved, .finalizationSavingInProgress: .warning
         case .unreadableMeeting, .partFilesQuarantined, .transcriptionSegmentFailed, .mergeFailed: .warning
         case .transcriptVersionRejected, .exportInsufficientSpace, .exportIntegrityWarning: .warning
         case .exportChangedDuringExport, .exportUnverifiedAudio: .warning
@@ -489,7 +489,7 @@ public struct ProblemPresentation: Equatable, Sendable {
 }
 ```
 
-- 問題は、種類（`ProblemKind`。33 種。[architecture.md](architecture.md) §8.2）と、差し込む数（あれば）だけで表す。**文字列を差し込めない**ので、エラーの説明文・パス・本文が画面に出る経路がない。
+- 問題は、種類（`ProblemKind`。34 種。[architecture.md](architecture.md) §8.2）と、差し込む数（あれば）だけで表す。**文字列を差し込めない**ので、エラーの説明文・パス・本文が画面に出る経路がない。
 - 3 点の文言は、種類ごとに String Catalog に 1 組だけ置く（鍵は `problem.{種類}.what`・`.safety`・`.action`）。画面ごとに文を組み立てない。
 - 重大度は 3 段階で、色・アイコン・文字（「お知らせ」「警告」「重要」）の 3 つで示す。録音が止まっている・失われうる状態（6 種）は最上位にする。
 - `severity(of:)` は `default` を書かない。問題の種類を足すと、重大度を決めるまでビルドが通らない。String Catalog に 3 つの鍵が揃っていることは、単体テストで確かめる（§11.1）。
@@ -511,6 +511,7 @@ public struct ProblemPresentation: Equatable, Sendable {
 | `storage_exhausted` | 重要 | 保存できない状態が続いたため、録音を停止しました | 保存済みの録音は無事です。未保存の N 件は、アプリが終了すると失われます | 空き容量を作ってから「再試行」を押してください。すぐに空けられない場合は「未保存分を書き出す」で退避できます |
 | `finalization_blocked` | 警告 | 録音を確定できません | 録音の一部（N か所）が欠けているか、保存時と一致しないか、確かめられないか、まだ保存できていません。保存時と一致することを確かめた部分は無事です。それ以外の部分は失われている可能性があり、保存できていない分はアプリが終了すると失われます | 内容を確かめて「再試行」するか、欠けた部分を承知のうえで確定してください |
 | `finalization_interruption_unresolved` | 警告 | 録音を確定できません | 録音の途中に、長さが分からない中断（N か所）があります。録音の欠けや、保存時との不一致は見つかっていません。中断の長さが記録されていないため、確定すると、中断の後の時刻は正確ではなくなります | 中断の長さが不明のままでよければ、「中断の長さを不明のまま確定」を押してください。中断は長さ不明のまま記録されます |
+| `finalization_saving_in_progress` | 警告 | 録音をまだ確定できません | 保存の途中の録音が N 件あります。確認が済んだ部分に、録音の欠けや、保存時との不一致は見つかっていません | 保存が終わってから確認し直します。それまでアプリを終了しないでください。長さが分からない中断が残っている場合は、保存が終わった後に確定のしかたを選べます |
 | `unreadable_meeting` | 警告 | この会議の情報を読み込めません | 録音のファイルは、削除されずに残っています | 操作は不要です。不要であれば、この会議を削除できます |
 | `recovered_after_termination` | お知らせ | 前回、録音の途中でアプリが終了しました | 保存済みの録音は無事です。終了の直前の録音は、失われた可能性があります | 会議を開いて、内容を確かめてください |
 | `part_files_quarantined` | 警告 | 録音の一部（N 件）を復元できませんでした | 復元できなかった分は、文字起こしに使えません。ファイルは削除せずに残しています | 会議を開いて、欠けた部分を確かめてください |
@@ -952,7 +953,7 @@ nonisolated final class UpdateChain: Sendable {
 
 | 順 | テスト | 確かめること | 要件 |
 | --- | --- | --- | --- |
-| 1 | 問題の網羅 | 33 種のすべてが、重大度と 3 つの鍵を持つ。String Catalog に 99 の鍵がすべてあり、空でない。`microphone_close_unconfirmed` が最上位になる | NFR-UX-04 |
+| 1 | 問題の網羅 | 34 種のすべてが、重大度と 3 つの鍵を持つ。String Catalog に 102 の鍵がすべてあり、空でない。`microphone_close_unconfirmed` が最上位になる | NFR-UX-04 |
 | 2 | 経過時間 | スナップショットの値から式どおりになる。中断中に変わらない。書式（`0:05`・`1:02:03`） | FR-REC-06 |
 | 3 | ロック画面の値 | 状態の写像（`capturing` → `recording`、`interrupted` → `interrupted`、`rebuilding` → `switchingInput`。`rebuilding` が `recording` にならない）。録音していない状態では `nil`。値の型に文字列がない | SEC-PLT-07、NFR-UX-03 |
 | 4 | タイトルの検証 | 改行・制御文字の除去、100 文字、空白だけ | TST-SEC-06 |
@@ -961,7 +962,7 @@ nonisolated final class UpdateChain: Sendable {
 | 7 | コピーの指定 | `ClipboardWriter.options` が、端末内限定と、現在の時刻 + 300 秒の有効期限を返す | TST-SEC-08 |
 | 8 | 録音中の Store | 値を流して表示の値を確かめる。古い世代の値が捨てられる。最上位の問題が、最も高い重大度のものすべてになる。中断中に未保存がある（`recording_interrupted` と件数つきの `chunk_unsaved` を流す）とき、両方が最上位に出る | TST-GEN-05、FR-INT-02、FR-SAV-05 |
 | 9 | 同意確認の Store | 主ボタンの処理でだけ、同意確認の値が作られる。段階 2 では、承知のスイッチがないと開始できない。通知の権限がない（差し替えの `isAuthorized()` が `false`）とき、通知の警告と「設定を開く」を出す値になり、主ボタンの処理は警告によらず開始を要求すること。権限があれば警告を出さないこと。画面が出た後に差し替えの `isAuthorized()` を `true` に変えて、前面に戻ったことを Store に伝えると、警告が消えること（§4.2） | FR-CNS-01、FR-INT-02 |
-| 10 | 確定待ちの Store | 理由の一覧と、失われる範囲の表示。例外確定は、確認の後にだけ要求される。`unresolvedInterruptions` だけで不成立の会議で、理由の一覧に長さが分からない中断が出て、確定の操作の名前が「中断の長さを不明のまま確定」になり（ほかの理由を 1 つでも含む会議は「欠けた部分を承知のうえで確定」のまま）、確認の文が中断だけの文（長さ不明のまま記録されることとその後の時刻の扱い。「欠けた部分」と合計の分数を出さない）になり、確定した会議の印が「中断の長さ不明」になること。後の録音が残らない中断（M か所）を含む会議では、理由の行に「うち M か所は、…録音の末尾の中断として記録されます」が加わり、確認の文の時刻の文（「この後の時刻は…」）が途中の中断がある場合だけ付くこと | FR-FIN-02 |
+| 10 | 確定待ちの Store | 理由の一覧と、失われる範囲の表示。例外確定は、確認の後にだけ要求される。`unresolvedInterruptions` だけで不成立の会議で、理由の一覧に長さが分からない中断が出て、確定の操作の名前が「中断の長さを不明のまま確定」になり（ほかの理由を 1 つでも含む会議は「欠けた部分を承知のうえで確定」のまま）、確認の文が中断だけの文（長さ不明のまま記録されることとその後の時刻の扱い。「欠けた部分」と合計の分数を出さない）になり、確定した会議の印が「中断の長さ不明」になること。後の録音が残らない中断（M か所）を含む会議では、理由の行に「うち M か所は、…録音の末尾の中断として記録されます」が加わり、確認の文の時刻の文（「この後の時刻は…」）が途中の中断がある場合だけ付くこと。`sealingInProgress` と `unresolvedInterruptions` だけで不成立の会議（と `sealingInProgress` だけの会議）で、問題が `finalization_saving_in_progress` になり、理由の一覧に保存の途中の録音（と中断）の行が出て、「欠けた部分を承知のうえで確定」も「中断の長さを不明のまま確定」も出ないこと。保存が終わって中断だけが残ると、`finalization_interruption_unresolved` と「中断の長さを不明のまま確定」に変わること | FR-FIN-02 |
 | 11 | 詳細の Store | 版の内容から、セグメント・空白区間・失敗区間・利用できなかった区間が、時刻順に並ぶ。記録が残った `finalized` の会議で、対応する空白区間のない解消していない割り込みの記録（`ExportSource` の差し替えが、`exportSnapshot(of:)` の写しの `unresolvedInterruptions` として返すもの）が、位置のある記録はその位置の行として、位置のない記録は先頭の注記として出て、位置のある記録より後のサンプル位置に始まる行の時刻（同じサンプル位置ではセグメントも）にだけ正確でない時刻の印が付き、位置のない記録があればすべての時刻に付くこと（記録より前のサンプル位置に始まり、会議時刻が同じミリ秒に丸められる行には付かない）。使えない版では、以前の版が出る。作り直しの保留のある `transcribing` の会議だけに「文字起こしを再開する」が出て、状態の帯が保留の理由を示す（保留のない `transcribing`・`finalized` の会議には出ない） | FR-TRV-02・03 |
 | 12 | 再生の位置 | セグメントの開始サンプルから、Chunk と位置が求まる。Chunk をまたぐ場合 | FR-TRV-01 |
 | 13 | UI テスト: 同意と開始 | 確認しないと録音が始まらない。設定に省略の項目がない。`-uiTestConsent none` で起動し、初回説明を「はじめる」まで進めた直後でも、録音の開始で同意確認が出て、確認しないと録音が始まらない（[e2e-test-items.md](../04-test-records/e2e-test-items.md) の E2E-01 の手順 6〜8） | FR-CNS-01 |
@@ -1070,7 +1071,7 @@ UI テストは、差し替えた構成でアプリを起動する（[architectu
 | --- | --- | --- |
 | 各画面の配置・文言・用語の言い換え表 | SC-01〜SC-06・SC-08〜SC-11 の配置と文言を定めた（SC-07 は export.md）。内部の用語 16 個の言い換えを定めた | §3・§4 |
 | Store ごとの状態の型と、サービスから受け取る値の型 | 9 つの Store と状態の型。録音中は `RecordingSnapshot` と `RecordingStore`。古い応答は世代番号で捨てる | §5 |
-| 問題の種類の一覧と 3 点の文言 | 33 種の重大度と、3 点の文言（初版）。鍵は `problem.{種類}.{what・safety・action}` | §6 |
+| 問題の種類の一覧と 3 点の文言 | 34 種の重大度と、3 点の文言（初版）。鍵は `problem.{種類}.{what・safety・action}` | §6 |
 | 覆いを出す条件（アプリの状態のどの変化で出すか）と、キーボードの拒否の実装 | 覆いは、シーンが前面で操作中でなくなる通知で、専用のウィンドウを出す。キーボードは、アプリのデリゲートが `.keyboard` の拡張機能だけを拒否する | §7.1・§7.2 |
 | Live Activity の状態の型と更新の頻度。停止の確認の方法（確認か長押しか） | 型は `LockScreenContent`（状態と経過時間）。更新は、状態の変化では直ちに、録音中は累積サンプル数が 30 秒分進むたび（Chunk の確定・保存の成否によらない）、中断中は注入した `Scheduler` で 30 秒ごと。古くなる時刻は最後の更新の 90 秒後。停止は確認のダイアログ | §4.3・§8 |
 | Apple Intelligence の可否を OS に問い合わせる手段（SDK で確かめ、確認日と出典を添える）と、可否の 3 状態への対応づけ | FoundationModels の `SystemLanguageModel.default.availability` を `SummaryModelAvailabilityProviding` の背後で読む（iOS 27.2 SDK の宣言で確認。2026-11-27）。`.available` → 対応、`.unavailable(.deviceNotEligible)` → 非対応、`.unavailable(.appleIntelligenceNotEnabled)`・`.unavailable(.modelNotReady)`・未知の理由 → 無効 | §4.6 |
@@ -1093,7 +1094,7 @@ UI テストは、差し替えた構成でアプリを起動する（[architectu
 | 文言（§4・§6）が利用者に伝わる | 初版 | オーナーの確認。実機試験で読みにくい文を直す |
 | アプリターゲット（既定の分離が MainActor）での Store と View のビルド | 一時の Package（同じ設定）でだけ確かめた | 画面の実装 |
 | ウィジェット拡張の見た目のコード | 書いていない（ビルドしていない） | 画面の実装の最後 |
-| 2026-11-27〜30 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`・`topProblems`、§6 の `severity(of:)` の `exportAudioMissing`・`exportAudioPositionUnknown`（12-02）・`exportChangedDuringExport`（12-05）・`exportUnverifiedAudio`（12-13）・`finalizationInterruptionUnresolved`（12-15）、§8 の `LiveActivityPresenter` の `staleDate` と起点の維持・古い `start` を捨てる世代番号、2026-11-30 に足した `LockScreenStatus.switchingInput` と `rebuilding` の写像）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
+| 2026-11-27〜30 に変えた・足したコード片（§4.6 の `SummaryModelAvailability`・`SummaryModelAvailabilityProviding`、§5.2 の `beginSession`・`topProblems`、§6 の `severity(of:)` の `exportAudioMissing`・`exportAudioPositionUnknown`（12-02）・`exportChangedDuringExport`（12-05）・`exportUnverifiedAudio`（12-13）・`finalizationInterruptionUnresolved`（12-15）・`finalizationSavingInProgress`（12-23）、§8 の `LiveActivityPresenter` の `staleDate` と起点の維持・古い `start` を捨てる世代番号、2026-11-30 に足した `LockScreenStatus.switchingInput` と `rebuilding` の写像）がビルドできる | ビルドしていない（§11.3 の確認は、それより前の版のもの） | 画面の実装の最初に確かめる |
 
 ---
 
