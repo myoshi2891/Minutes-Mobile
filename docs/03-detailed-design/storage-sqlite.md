@@ -300,7 +300,7 @@ public final class SQLiteConnection {
 
 満たす要件: FR-SAV-03、INV-05 ／ 決定: BD-STO-01
 
-説明（確定の手順の手順 7・登録の保留・例外確定で破棄した連番の拒否・起動時の救済の `retainingUnsavedRecord`）は [storage.md](storage.md) §4.4・§6.3・§9。既存の WAV を開始位置不明で登録する別の入口（`registerWithUnknownStart`・`registerOrMarkInvalid`）は、ここの `register` と違い、同じ連番の未保存の記録を消さず、行の挿入の前に元の範囲を書いて残す（storage.md §4.4 の「位置の分からない WAV の登録」。コード片は保存の実装で書く）。2026-12-12 に本冊の §4.4 から移した（中身は変えていない）。
+説明（確定の手順の手順 7・登録の保留・例外確定で破棄した連番の拒否・起動時の救済の `retainingUnsavedRecord`）は [storage.md](storage.md) §4.4・§6.3・§9。既存の WAV を開始位置不明で登録する別の入口（`registerWithUnknownStart`・`registerOrMarkInvalid`）は、ここの `register` と違い、同じ連番の未保存の記録を消さず、行の挿入の前に元の範囲を書いて残す。元の範囲は、その前の `.part` を動かす・消す前にも、競合の記録と同じ取引で書く（`recordConflictPreservingRange`。storage.md §4.4 の「位置の分からない WAV の登録」。コード片は保存の実装で書く）。2026-12-12 に本冊の §4.4 から移した（中身は変えていない）。
 
 ```swift
     /// Chunk の登録・総サンプル数の更新・未保存の記録の削除を 1 取引で行う。何度呼んでも結果は同じ。
