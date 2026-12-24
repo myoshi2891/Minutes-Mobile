@@ -7287,8 +7287,9 @@ docs_parent: Optional[Path] = None
 
 
 def docs_case(label: str, want_code: int, want_text: str, name: str = "", old: str = "", new: str = "",
-              options: Optional[List[str]] = None, extra: Optional[Dict[str, Optional[str]]] = None) -> Path:
-    """extra の値が None のファイルは置かない（欠落の試験に使う）。"""
+              options: Optional[List[str]] = None, extra: Optional[Dict[str, Optional[str]]] = None,
+              timeout: Optional[float] = None) -> Path:
+    """extra の値が None のファイルは置かない（欠落の試験に使う）。timeout（秒）を過ぎても終わらなければ失敗とする。"""
     assert docs_parent is not None, "docs_case は test_docs の一時ディレクトリの中で呼ぶ"
     directory = Path(tempfile.mkdtemp(dir=docs_parent))
     files = dict(DOCS)
@@ -7300,7 +7301,8 @@ def docs_case(label: str, want_code: int, want_text: str, name: str = "", old: s
             content = replaced(content, old, new)
         (directory / path).parent.mkdir(parents=True, exist_ok=True)
         (directory / path).write_text(content, encoding="utf-8")
-    expect(f"docs: {label}", [str(SCRIPTS / "verify-docs.py"), "--root", str(directory)] + (options or []), want_code, want_text)
+    expect(f"docs: {label}", [str(SCRIPTS / "verify-docs.py"), "--root", str(directory)] + (options or []), want_code, want_text,
+           timeout)
     return directory
 
 
@@ -8502,6 +8504,9 @@ def run_docs_cases() -> None:
         # ラベルの文字のまま
         ("ラベルの中のエスケープしていない「[」で成立しない参照", "[例][a [b]\n\n[a [b]: missing.md", ""),
         ("省略形の参照の文の中のエスケープしていない「[」", "[a [b][]\n\n[a [b]: missing.md", ""),
+        # 閉じていない「[」が前にあっても、最も内側の「[」からの文を参照として確かめる
+        ("閉じていない「[」の後の省略形の参照", "[外 [a][]\n\n[a]: missing.md", "missing.md"),
+        ("閉じていない「[」の後の参照", "[外 [例][a]\n\n[a]: missing.md", "missing.md"),
         ("ラベルの中のエスケープした「[」の参照", "[例][a \\[b]\n\n[a \\[b]: missing.md", "missing.md"),
         # 使用の文の区切りも、直前のバックスラッシュが奇数個の「[」「]」は区切りにしない（エスケープした区切りで定義を引かない）。
         # 偶数個ならバックスラッシュどうしのエスケープで、区切りのまま。エスケープした区切りの後の「[ラベル]」は短縮形の参照になる
@@ -8623,6 +8628,10 @@ def run_docs_cases() -> None:
     ):
         docs_case(f"リンクの文の括弧: {label}", 1 if want else 0, f"リンクの先がない: {want}" if want else "OK", basic,
                   "[要件](../01-requirements/requirements.md)", f"[要件](../01-requirements/requirements.md)\n\n{text}")
+    # 開く「[」が続く行も、文字数に比例した時間で終わる（「[」ごとに行の残りを読み直すと 2 乗になり、この長さでは上限の数倍かかる）
+    for label, text in (("閉じない「[」", ""), ("定義のないラベルの参照の形", "][x]"), ("省略形の参照の形", "][]")):
+        docs_case(f"「[」が続く行の時間: {label}", 0, "OK", basic, "[要件](../01-requirements/requirements.md)",
+                  f"[要件](../01-requirements/requirements.md)\n\n{'[' * 40000}{text}", timeout=15)
     # 行をまたぐリンクの診断は、リンクが始まる行を示す
     directory = docs_case("行をまたぐリンクの診断の準備", 1, "missing.md", basic, "[要件](../01-requirements/requirements.md)",
                           '[要件](../01-requirements/requirements.md)\n\n前の行\n[例](missing.md\n"題") 後')

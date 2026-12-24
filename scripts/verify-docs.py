@@ -86,10 +86,9 @@ REFERENCE_DEFINITION = re.compile(r"""^ {0,3}\[([^\]]+)\]:\s*(<[^<>\n]+>|\S+)"""
 # 定義のラベルだけの行と、次の行に書いたリンク先（CommonMark。リンク先の後はタイトルだけを書ける）
 REFERENCE_LABEL = re.compile(r"""^ {0,3}\[([^\]]+)\]:[ \t]*$""")
 REFERENCE_DESTINATION = re.compile(r"""^[ \t]*(<[^<>\n]+>|[^\s<]\S*)""")
-# 参照形式のリンクの使用（[文][ラベル] と、省略形の [ラベル][]）の文の部分。直後の「[」からのラベルは REFERENCE_LINK_LABEL で読む。
-# 文はエスケープしていない最初の「]」で閉じる（「\]」は文の文字のまま、「\\]」は「\」の後の「]」で閉じる）。開く「[」がエスケープ
-# されていないこと（直前のバックスラッシュが偶数個）は、固定長の後読みでは数えられないので、見つけた後に escaped で確かめる
-REFERENCE_LINK = re.compile(r"\[((?:[^\]\\]|\\.)*)\](?=\[)")
+# 参照形式のリンクの使用（[文][ラベル] と、省略形の [ラベル][]）の文の区切り。check_format が行の先頭から 1 回だけ走査する。
+# エスケープした 1 文字（「\[」「\]」「\\」など）は 1 つの塊として読み飛ばすので、残る「[」「]」はエスケープしていない区切りだけになる
+REFERENCE_DELIMITER = re.compile(r"\\.|[\[\]]")
 # 参照形式のリンクのラベルの中身（CommonMark 0.31.2 §6.3）。エスケープしていない「[」「]」を含まず、エスケープした文字（「\[」
 # 「\]」など）はラベルの文字のまま。省略形（[文][]）で文をラベルとして引くときも、この形で確かめる
 LINK_LABEL_CONTENT = re.compile(r"(?:[^\[\]\\]|\\.)*")
@@ -1625,22 +1624,31 @@ class Checker:
                 # 成立した参照（[文][ラベル]・[文][]）の文とラベルを閉じる「]」の位置。タグを残した行で読んだラベルの「]」も、
                 # 位置は line と同じ（タグを空白にしても位置は変わらない）
                 consumed: Set[int] = set()
+                # 文は、エスケープしていない「]」ごとに 1 回だけ確かめ、開く「[」ごとに行を読み直さない（「[」が続く行で時間が
+                # 文字数の 2 乗にならない）。同じ「]」で閉じる「[」は、続くラベルがどれも同じで、省略形の文としてラベルになりうるのは
+                # 最も内側の「[」からの文だけ（外側の文はエスケープしていない「[」を含む）なので、最後に開いた「[」だけを覚える
+                opened: Optional[int] = None
                 position = 0
                 while True:
-                    found = REFERENCE_LINK.search(line, position)
-                    if found is None:
+                    delimiter = REFERENCE_DELIMITER.search(line, position)
+                    if delimiter is None:
                         break
-                    # エスケープした「[」（直前のバックスラッシュが奇数個）は文を開かないので、次の文字から読み直す（定義を引かない）。
-                    # 閉じる「]」は成立した参照のものではないので、直後の「[ラベル]」（「\[a][b]」の [b]）は下の SHORTCUT_LINK の
-                    # 繰り返しが短縮形の参照として確かめる
-                    if escaped(line, found.start()):
-                        position = found.start() + 1
+                    position = delimiter.end()
+                    if delimiter.group() == "[":
+                        opened = delimiter.start()
+                        continue
+                    if delimiter.group() != "]":
+                        continue  # エスケープした文字は文を開かず、閉じない
+                    # 対になる「[」のない「]」（「\[a][b]」の [a] の「]」など）と、直後が「[」でない「]」は参照の文を閉じない。
+                    # 直後の「[ラベル]」は下の SHORTCUT_LINK の繰り返しが短縮形の参照として確かめる
+                    start, opened = opened, None
+                    if start is None or not line.startswith("[", position):
                         continue
                     # ラベルは文の直後の「[」から、タグを残した行で最初の「]」まで（タグを空白にした行では、タグの中の「]」が隠れる）
-                    labelled = REFERENCE_LINK_LABEL.match(original, found.end())
-                    text_part = label_at(found, 1)
-                    # 定義のないラベルはリンクにならない（GFM でもそのまま文字として表示される）。その場合は次の「[」から
-                    # 読み直す（[foo][bar][baz] の [bar] が未定義でも、後ろの [bar][baz] を参照として確かめる）
+                    labelled = REFERENCE_LINK_LABEL.match(original, position)
+                    text_part = original[start + 1:position - 1]
+                    # 定義のないラベルはリンクにならない（GFM でもそのまま文字として表示される）。その場合は直後の「[」から
+                    # 続ける（[foo][bar][baz] の [bar] が未定義でも、後ろの [bar][baz] を参照として確かめる）
                     # 省略形（[文][]）は文をラベルとして引くので、引く前に文もラベルの形か確かめる（「[a [b][]」の文は
                     # エスケープしていない「[」を含むのでラベルにならない）。完全形のラベルも、999 文字を超えるもの・空白だけの
                     # ものは引かない（どちらも link_label_key。タグを残した行から取り出したラベルで確かめる）
@@ -1650,11 +1658,9 @@ class Checker:
                     key = link_label_key(label) if label is not None else None
                     target = definitions.get(key) if key is not None else None
                     if labelled is None or target is None:
-                        following = line.find("[", found.start() + 1)
-                        position = following if following != -1 else len(line)
                         continue
                     targets.append(target)
-                    consumed.update((found.end() - 1, labelled.end() - 1))
+                    consumed.update((position - 1, labelled.end() - 1))
                     # 直後に続く「[ラベル]」（後ろに「[」「(」が続かないもの）は短縮形の参照になりうる（後ろに「[」が続くものは、
                     # 次の繰り返しが参照として読む）。ラベルがタグの形の中の「]」で終われば、ここは空白にしたタグの中なので
                     # 何も読まず、タグの後の「[ラベル]」は下の繰り返しが確かめる
