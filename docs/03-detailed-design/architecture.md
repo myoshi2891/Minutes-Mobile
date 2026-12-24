@@ -472,6 +472,7 @@ public struct AudioTimeline: Equatable, Sendable {
 
 - 位置・サンプル数は `Int64` で持つ。120 分は 115,200,000 サンプルで 32 bit にも収まるが、バイト数との積で桁あふれを起こさないよう 64 bit に統一する。
 - 長さが分からない空白は 0 として数える。割り込み中に終了した会議の末尾の空白では、どのセグメントの時刻も変わらない（[storage.md](storage.md) §9）。長さが分からない中断を承認して作った途中の空白（UD-11。[recording.md](recording.md) §5.4 のⓓ-2。承認の後に後の保存済みの音声が残らない中断は、再開「いいえ」の末尾の空白になり、上の末尾の空白と同じく時刻を変えず印の起点にもならない。[storage.md](storage.md) §6.3 の①）では、その後の時刻はその中断の長さを数えないので正確でなく、画面と書き出しはその後のすべての時刻に印を付ける（ほかの空白区間の誤差（`endIsArrivalBound` の空白区間の長さは上限）と重なるので、ずれの大きさと向きは示さない。基本設計 architecture.md §6。[ui.md](ui.md) §4.4、[export.md](export.md) §8）。**印を求める関数（`endIsArrivalBound` の空白区間の後の時刻にも印を返す。`RecordingGap` に印を持たせる）と `RecordingGap.durationMs` の説明の直しはまだで、実装を変えるのでスキル `tdd-implement` で足す**（PROGRESS.md §2）。この関数は、空白区間に加えて、解消していない割り込みの記録（空白区間のないもの。[export.md](export.md) §3.4 の `ExportSnapshot.unresolvedInterruptions`）の位置の一覧と、位置のない記録の有無を、空白区間とは別の入力で受け取り、空白区間による判定によらずに起点にする（記録の位置より後のサンプル位置に印を返し、位置のない記録があればすべての時刻に返す。2026-12-20）。前後はサンプル位置で決め、起点と同じサンプル位置の行の扱い（種類の順と、空白区間どうしの `gaps` の並びの順）は行を並べる側（書き出し・画面）が決める（[export.md](export.md) §8 の「正確でない時刻の印」。画面と書き出しは同じ関数と同じ入力を使う）。
+- 空白区間そのものの開始時刻（書き出しと画面の空白区間の行。基本設計 §6 の「空白の開始」）は、上の 2 つの関数では求められない（`startTimeMs(ofSample:)` は自身と同じ位置の後の空白区間の長さも足し、`endTimeMs(ofSample:)` は同じ位置の前の空白区間の長さを足さない）。**空白区間の開始時刻の関数 `startTimeMs(ofGapAt:)` を足す**（未実装。上の印の関数と同じく、実装を変えるのでスキル `tdd-implement` で足す。PROGRESS.md §2。2026-12-25）: `AudioTimeline.gaps`（位置の昇順に並べた後）の中の番号を受け取り、その空白区間の位置の分の時刻に、同じ `AudioTimeline.gaps` でそれより前にある空白区間の長さの合計だけを足す（`null` は 0）。版のファイルの `gaps` の番号を渡さない（承認で作る空白区間（UD-11）は、前の位置に新しい大きな `gapNo` で足されるので、`gapNo` の順は位置の順と限らない）。呼び出し側は、空白区間の行も同じ並べ方（位置の昇順、同じ位置では元の並び）で作り、番号を合わせる。同じ位置の空白区間の前後は、呼び出し側が、版のファイルの `gaps` の並び（`gapNo` の昇順。[transcription.md](transcription.md) §6.2）のまま `init(gaps:)` に渡して伝える。`init` は位置の昇順に並べ、**同じ位置では渡した順を保つ**（関数を足すときに試験で確かめる: 60 秒の位置に 10 秒・5 秒の空白区間をこの順に渡すと、開始時刻が 60,000 ms・70,000 ms、逆の順に渡すと 60,000 ms・65,000 ms になり、どちらも `startTimeMs(ofSample:)` は 75,000 ms になること。120 秒の位置・60 秒の位置の順に渡すと、並べた後の番号 0 が 60 秒の位置の空白区間になること）。
 - 画面の時刻表示（`hh:mm:ss`）への整形は UI の関数で、この型は ms までを扱う。
 
 ---
@@ -1037,7 +1038,8 @@ public enum RecordingIssue: Equatable, Sendable {
 | 空き容量の段階 2 | `storage_critical` | 保存済みの分は無事。あと約 N 分で新しい音声を保存できなくなる（中断中にも出るので、「録音は続いている」と言わない） |
 | 空き容量の段階 3（`StorageFailure` で Chunk をメモリに保持） | `chunk_unsaved` | 録音は続いている。保持中の分は終了すると失われる |
 | 物理的な限界（`disk_full`・`write_failed` で停止） | `storage_exhausted` | 停止した。保持中の分は終了すると失われる |
-| `FinalizationBlocker`（1 つ以上。`unresolvedInterruptions`・`sealingInProgress` 以外を 1 つでも含む） | `finalization_blocked` | 欠けている範囲を示す |
+| `FinalizationBlocker` が `sealingInProgress` を含まず、`unresolvedInterruptions` 以外を 1 つでも含む | `finalization_blocked` | 欠けている範囲を示す |
+| `FinalizationBlocker` が `sealingInProgress` と、`sealingInProgress`・`unresolvedInterruptions` 以外の理由（`missingFiles` など）を 1 つでも含む | `finalization_blocked_saving_in_progress` | 欠けている範囲を示すが、確定を勧めない（保存の途中の録音がある間は確定の操作を出さない。[ui.md](ui.md) §4.5）。保存が終わってから確認し直す |
 | `FinalizationBlocker` が `sealingInProgress` だけ、または `sealingInProgress` と `unresolvedInterruptions` だけ | `finalization_saving_in_progress` | 「欠けている」「保存時と一致しない」と言わず、承認を求めない。保存の途中の録音があり、保存が終わってから確認し直す。保存の途中の分を無事とも言わない |
 | `FinalizationBlocker` が `unresolvedInterruptions` だけ | `finalization_interruption_unresolved` | 「欠けている」「保存時と一致しない」と言わない（Barrier はほかの理由を見つけていない）。長さが分からない中断があり、確定するとその後の時刻が正確でなくなる |
 | `PersistedDataError`（会議の読み込み） | `unreadable_meeting` | 録音のファイルは残っている |
@@ -1511,7 +1513,7 @@ struct MeetingStateMachineTests {
 | 10 | 連番の ID | 同じ順序で同じ UUID が出る。版と variant の位置が UUID として正しい | TST-GEN-07 |
 | 11 | ログの文字列化 | 欄が「鍵=値」の並びになる。全イベント名・全欄の鍵が ASCII の英小文字と `_` だけである | TST-SEC-07 |
 | 12 | エラーの値の検査 | すべてのエラーの型を `Mirror` でたどり、`String`・`URL`・`Date` の値を持たないこと | SEC-LOG-04 |
-| 13 | 問題への写像の網羅 | すべてのエラーの分類が、いずれかの `ProblemKind` に写る。`FinalizationBlocker` が `unresolvedInterruptions` だけなら `finalization_interruption_unresolved`、`sealingInProgress` だけ・`sealingInProgress` と `unresolvedInterruptions` だけなら `finalization_saving_in_progress`、それ以外の理由を 1 つでも含めば `finalization_blocked` に写る | NFR-UX-04 |
+| 13 | 問題への写像の網羅 | すべてのエラーの分類が、いずれかの `ProblemKind` に写る。`FinalizationBlocker` が `unresolvedInterruptions` だけなら `finalization_interruption_unresolved`、`sealingInProgress` だけ・`sealingInProgress` と `unresolvedInterruptions` だけなら `finalization_saving_in_progress`、それ以外の理由（`missingFiles` など）を 1 つでも含めば、`sealingInProgress` がなければ `finalization_blocked`、あれば `finalization_blocked_saving_in_progress` に写る（`unresolvedInterruptions` の有無によらない） | NFR-UX-04 |
 | 14 | 起動の引数 | `isDebugBuild: false` では常に本番の構成。不正な値・一時領域の外のパスは「不正」 | TST-CI-08 |
 | 15 | 通信ゼロ | 差し替えた構成で録音から書き出しまでを通し、URL 読み込みの差し替え（`URLProtocol`）への要求が 0 件 | TST-SEC-01 |
 
@@ -1591,7 +1593,7 @@ struct MeetingStateMachineTests {
 | --- | --- | --- |
 | 型・protocol の名称と、Package のターゲット分割を確定する | ターゲットを 7 つに分けた。注入点の protocol・本番の実装・差し替えの名前を確定した | §2・§6 |
 | 録音パイプラインを起こす合図の方式を確定する（§4） | 周期的な合図（100 ms）を非同期の列で受け取る。停止・割り込みの排出は合図を待たない | §7.2 |
-| エラー分類の列挙と、利用者向けの文言への写像を確定する（§8） | 7 つの型に分類し、34 種の問題の種類へ網羅的に写す。文言は ui.md §6 | §8 |
+| エラー分類の列挙と、利用者向けの文言への写像を確定する（§8） | 7 つの型に分類し、35 種の問題の種類へ網羅的に写す。文言は ui.md §6 | §8 |
 | 型付きログのイベント一覧と、各値の privacy 指定を確定する（BD-ARC-06） | 41 イベント。名前と欄は public、会議 ID はハッシュで伏せる | §9 |
 | 要件 ID ↔ テストの対応表を文書ごとに作る | 本書の対応表を作った。ほかの 5 文書もそれぞれ持つ | §14 |
 

@@ -7,7 +7,7 @@
 | 満たす要件 ID | SEC-INP-03、SEC-LOG-04、NFR-MNT-05、INV-10、FR-SAV-03、INV-05 |
 | 位置づけ | [storage.md](storage.md) の分冊。本文が 2,000 行の上限（[../README.md](../README.md) §2）を超えないよう、SQLite のラッパー（§1）と移行 1 の表（§2。2026-11-29 に storage.md §3.3 から移した）と Chunk の登録の取引（§3。2026-12-12 に storage.md §4.4 から移した）と接続と移行（§4。2026-12-13 に storage.md §3.4 から移した）のコード片だけを置く。設計の説明（決めたこと・結果コードの写像）・セキュリティ・テスト観点・申し送りの解決は本冊にある |
 
-**コード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（[storage.md](storage.md) §12.3）。本書へ移したときに中身は変えていない（§3・§4 も同じ。§3 のうちビルドしていない部分は storage.md §15 の表にある）。2026-11-29 に、開くときの PRAGMA を `synchronous = FULL`・`fullfsync = ON` に変えた（storage.md §3.4。この変更はビルドしていない）。2026-12-22 に、§2 の `loss_entries` に `unsaved_range_start`・`unsaved_range_count`（未保存の記録の元の範囲。storage.md §6.2）を足した（ビルドしていない。storage.md §15 の表）。実ファイルはまだないので、照合の印（`<!-- file: -->`）は付けていない。実装の作業で印を付ける（[README.md](README.md) §3）。
+**コード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（[storage.md](storage.md) §12.3）。本書へ移したときに中身は変えていない（§3・§4 も同じ。§3 のうちビルドしていない部分は storage.md §15 の表にある）。2026-11-29 に、開くときの PRAGMA を `synchronous = FULL`・`fullfsync = ON` に変えた（storage.md §3.4。この変更はビルドしていない）。2026-12-22 に、§2 の `loss_entries` に `unsaved_range_start`・`unsaved_range_count`（未保存の記録の元の範囲。storage.md §6.2）を足した（ビルドしていない。storage.md §15 の表）。2026-12-25 に、§2 の `unsaved_chunks` に `original_end_unconfirmed`（元の範囲の終わりが確かめられていない印。storage.md §3.1・§9）を足した（同じくビルドしていない）。実ファイルはまだないので、照合の印（`<!-- file: -->`）は付けていない。実装の作業で印を付ける（[README.md](README.md) §3）。
 
 ---
 
@@ -187,6 +187,8 @@ public final class SQLiteConnection {
             sequence_no INTEGER NOT NULL CHECK (sequence_no BETWEEN 0 AND 999999),
             original_start INTEGER NOT NULL CHECK (original_start >= 0),
             original_count INTEGER NOT NULL CHECK (original_count >= 0),
+            -- 元の範囲の終わりが確かめられていない印（起動時の救済が .part に残っていた分から作った記録。§4.4 の③・§9）
+            original_end_unconfirmed INTEGER NOT NULL DEFAULT 0 CHECK (original_end_unconfirmed IN (0, 1)),
             salvaged_count INTEGER CHECK (salvaged_count >= 0),
             held_since INTEGER NOT NULL,
             cause TEXT NOT NULL,
