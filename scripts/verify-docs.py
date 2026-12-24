@@ -94,6 +94,8 @@ REFERENCE_DELIMITER = re.compile(r"\\.|[\[\]]")
 LINK_LABEL_CONTENT = re.compile(r"(?:[^\[\]\\]|\\.)*")
 # ラベルの中身の文字数の上限（CommonMark 0.31.2 §6.3。括弧の中の 999 文字まで）。link_label_key が確かめる
 LINK_LABEL_MAX_LENGTH = 999
+# ラベルの照合で 1 つの空白にまとめる空白（CommonMark 0.31.2 §6.3。半角の空白・タブ・行末だけ）。reference_label が使う
+LABEL_SPACE = re.compile(r"[ \t\r\n]+")
 # 参照形式のリンクのラベル（[ラベル]）。エスケープしていない最初の「]」で終わり、その前にエスケープしていない「[」があれば
 # ラベルにならない（CommonMark。タグを残した行で読む）
 REFERENCE_LINK_LABEL = re.compile(r"\[(" + LINK_LABEL_CONTENT.pattern + r")\]")
@@ -1023,8 +1025,10 @@ def commented_lines(text: str) -> Set[int]:
 
 
 def reference_label(label: str) -> str:
-    """参照形式のリンクのラベルを照合用にそろえる（大文字小文字と連続した空白を区別しない。CommonMark）。"""
-    return " ".join(label.split()).casefold()
+    """参照形式のリンクのラベルを照合用にそろえる（大文字小文字と連続した空白を区別せず、前後の空白を除く。CommonMark 0.31.2
+    §6.3）。空白は半角の空白・タブ・行末だけで、全角空白（U+3000）などはラベルの文字のまま残す（str.split() の既定は使わない）。
+    定義の収集と使用の照合（link_label_key）の両方がこの関数を通る。"""
+    return LABEL_SPACE.sub(" ", label.strip(" \t\r\n")).casefold()
 
 
 def link_label_key(label: str) -> Optional[str]:
