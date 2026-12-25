@@ -99,10 +99,13 @@ LABEL_SPACE = re.compile(r"[ \t\r\n]+")
 # 参照形式のリンクのラベル（[ラベル]）。エスケープしていない最初の「]」で終わり、その前にエスケープしていない「[」があれば
 # ラベルにならない（CommonMark。タグを残した行で読む）
 REFERENCE_LINK_LABEL = re.compile(r"\[(" + LINK_LABEL_CONTENT.pattern + r")\]")
-# 短縮形の参照のリンク（[ラベル]）。直後に「[」「(」が続くもの（ほかの形のリンク）・脚注（[^1]）は除く。エスケープした「[」
-# （直前のバックスラッシュの数を数える）と、成立した参照の閉じる「]」の直後のもの（[文][ラベル] の後半）は呼び出し側で除く。
+# 短縮形の参照のリンク（[ラベル]）。直後に「[」「(」が続くもの（ほかの形のリンク）・脚注（[^1]）は除く。エスケープした「[」は
+# SHORTCUT_SCAN で除き、成立した参照の閉じる「]」の直後のもの（[文][ラベル] の後半）は呼び出し側で除く。
 # ラベルの中身は LINK_LABEL_CONTENT と同じ形（空を除く）で、エスケープした「[」「]」はラベルの文字のまま（「[a \[b]」）
 SHORTCUT_LINK = re.compile(r"\[(?!\^)((?:[^\[\]\\]|\\.)+)\](?![\[(])")
+# 行の中の短縮形の参照の走査。エスケープした 1 文字を行の先頭から塊で読み飛ばす（ラベルのない一致になる）ので、直前のバックスラッシュが
+# 奇数個の「[」からは読み始めず、偶数個なら読み始める。エスケープした「[」ごとに行の残りを読み直さない（時間が文字数の 2 乗にならない）
+SHORTCUT_SCAN = re.compile(r"\\.|" + SHORTCUT_LINK.pattern)
 # インラインのコード（`…`・``…``。開始と同じ長さのバッククォートで閉じる）。中のリンクの書き方はリンクにならない
 CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 # 逆引用符の連続（インラインのコードの区切りの候補。mask_code_spans が使う）
@@ -1041,15 +1044,6 @@ def link_label_key(label: str) -> Optional[str]:
     return reference_label(label)
 
 
-def escaped(text: str, index: int) -> bool:
-    """text[index] の直前に続くバックスラッシュが奇数個なら、その文字はエスケープされている（CommonMark §2.4。偶数個なら
-    バックスラッシュどうしがエスケープし合い、その文字は区切りのまま）。"""
-    start = index
-    while start > 0 and text[start - 1] == "\\":
-        start -= 1
-    return (index - start) % 2 == 1
-
-
 def section_lead(body: List[str]) -> str:
     """節（「## 」）の冒頭の行（空行を除く最初の行）を返す。節が小節（「### 」）から始まる場合も小節の行で代えず、
     小節の見出しの行を返す（親の節は自身の「満たす要件:」を持つ。小節の「満たす要件:」は網羅の集計にだけ数える）。
@@ -1616,7 +1610,7 @@ class Checker:
 
                 def adjacent_shortcut(at: int) -> int:
                     """at から始まる「[ラベル]」（後ろに「[」「(」が続かないもの）を短縮形の参照として確かめ、読み終えた位置を返す。
-                    SHORTCUT_LINK の繰り返しは、成立した参照の閉じる「]」（consumed）の直後の「[」を除くので、参照の直後の
+                    SHORTCUT_SCAN の繰り返しは、成立した参照の閉じる「]」（consumed）の直後の「[」を除くので、参照の直後の
                     短縮形の参照はここで確かめる。"""
                     adjacent = SHORTCUT_LINK.match(line, at)
                     if adjacent is None:
@@ -1644,7 +1638,7 @@ class Checker:
                     if delimiter.group() != "]":
                         continue  # エスケープした文字は文を開かず、閉じない
                     # 対になる「[」のない「]」（「\[a][b]」の [a] の「]」など）と、直後が「[」でない「]」は参照の文を閉じない。
-                    # 直後の「[ラベル]」は下の SHORTCUT_LINK の繰り返しが短縮形の参照として確かめる
+                    # 直後の「[ラベル]」は下の SHORTCUT_SCAN の繰り返しが短縮形の参照として確かめる
                     start, opened = opened, None
                     if start is None or not line.startswith("[", position):
                         continue
@@ -1669,13 +1663,12 @@ class Checker:
                     # 次の繰り返しが参照として読む）。ラベルがタグの形の中の「]」で終われば、ここは空白にしたタグの中なので
                     # 何も読まず、タグの後の「[ラベル]」は下の繰り返しが確かめる
                     position = adjacent_shortcut(labelled.end())
-                # 定義のないラベルはリンクにならない（定義の行は上で読み飛ばした）。エスケープした「[」と、成立した参照の
+                # 定義のないラベルはリンクにならない（定義の行は上で読み飛ばした）。エスケープした文字（ラベルのない一致）と、成立した参照の
                 # 閉じる「]」の直後の「[」（[文][ラベル] の後半と、上の繰り返しが確かめた参照の直後の短縮形）は除く。
                 # それ以外の「]」（対になる「[」のない「]」・エスケープした「]」・定義のない参照の形の「]」・タグの形の中で
                 # 終わったラベルの後の「]」）の直後の「[ラベル]」は短縮形の参照になりうる（「a][b]」「[a\][b]」の [b]）
-                for shortcut_found in SHORTCUT_LINK.finditer(line):
-                    start = shortcut_found.start()
-                    if escaped(line, start) or start - 1 in consumed:
+                for shortcut_found in SHORTCUT_SCAN.finditer(line):
+                    if shortcut_found.group(1) is None or shortcut_found.start() - 1 in consumed:
                         continue
                     target = shortcut_target(shortcut_found)
                     if target is not None:

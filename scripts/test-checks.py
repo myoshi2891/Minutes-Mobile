@@ -8516,6 +8516,8 @@ def run_docs_cases() -> None:
         ("偶数個のバックスラッシュの後の「[」の省略形の参照", "\\\\[a][]\n\n[a]: missing.md", "missing.md"),
         ("文の中の偶数個のバックスラッシュの後の「]」の参照", "[例\\\\][a]\n\n[a]: missing.md", "missing.md"),
         ("エスケープした「[」の後の短縮形の参照", "\\[例][a]\n\n[a]: missing.md", "missing.md"),
+        ("偶数個のバックスラッシュの後の「[」の短縮形の参照", "\\\\[a]\n\n[a]: missing.md", "missing.md"),
+        ("3 個のバックスラッシュの後の「[」の短縮形の参照の形", "\\\\\\[a]\n\n[a]: missing.md", ""),
         ("文の中のエスケープした「]」の後の短縮形の参照", "[例\\][a]\n\n[a]: missing.md", "missing.md"),
         # 短縮形の参照から除くのは、成立した参照の閉じる「]」の直後の「[ラベル]」だけ。それ以外のエスケープしていない「]」
         # （対になる「[」のない「]」・短縮形の参照の後の「]」・タグの形の中で終わったラベルの後の「]」）の直後は短縮形の参照になる。
@@ -8638,9 +8640,12 @@ def run_docs_cases() -> None:
         docs_case(f"リンクの文の括弧: {label}", 1 if want else 0, f"リンクの先がない: {want}" if want else "OK", basic,
                   "[要件](../01-requirements/requirements.md)", f"[要件](../01-requirements/requirements.md)\n\n{text}")
     # 開く「[」が続く行も、文字数に比例した時間で終わる（「[」ごとに行の残りを読み直すと 2 乗になり、この長さでは上限の数倍かかる）
-    for label, text in (("閉じない「[」", ""), ("定義のないラベルの参照の形", "][x]"), ("省略形の参照の形", "][]")):
+    # エスケープした「[」（直前のバックスラッシュが 1 個・3 個）が続く行も同じ
+    for label, text in (("閉じない「[」", "[" * 40000), ("定義のないラベルの参照の形", "[" * 40000 + "][x]"),
+                        ("省略形の参照の形", "[" * 40000 + "][]"), ("エスケープした「[」", "\\[" * 40000),
+                        ("3 個のバックスラッシュの後の「[」", "\\\\\\[" * 40000)):
         docs_case(f"「[」が続く行の時間: {label}", 0, "OK", basic, "[要件](../01-requirements/requirements.md)",
-                  f"[要件](../01-requirements/requirements.md)\n\n{'[' * 40000}{text}", timeout=15)
+                  f"[要件](../01-requirements/requirements.md)\n\n{text}", timeout=15)
     # 行をまたぐリンクの診断は、リンクが始まる行を示す
     directory = docs_case("行をまたぐリンクの診断の準備", 1, "missing.md", basic, "[要件](../01-requirements/requirements.md)",
                           '[要件](../01-requirements/requirements.md)\n\n前の行\n[例](missing.md\n"題") 後')
