@@ -7,7 +7,7 @@
 | 満たす要件 ID | FR-RCV-01・02、FR-SAV-05、INV-10 |
 | 位置づけ | [storage.md](storage.md) の分冊。本文が 2,000 行の上限（[README.md](README.md) §2）を超えないよう、起動時の復旧（storage.md §9）の純粋関数のうち、書きかけの救済の計画（§1）と未保存の記録の突き合わせ（§2）のコード片だけを置く。設計の説明（計画ごとの処理・照合の手順・欠落の扱い）・セキュリティ・テスト観点・断定しない事項は storage.md に残す |
 
-**§1 のコード片は、storage.md から移したときに中身を変えていない。** §2 のコード片は、移す前の 2026-12-20 に、突き合わせの相手を `Salvaged` で受け、開始位置が不明な WAV を `positionUnverified` にする形に変えた（ビルドしていない。storage.md §15 の表）。実ファイルはまだないので、照合の印（`<!-- file: -->`）は付けていない。実装の作業で印を付ける（[README.md](README.md) §3）。
+**§1 のコード片は、storage.md から移したときに中身を変えていない。** §2 のコード片は、移す前の 2026-12-20 に、突き合わせの相手を `Salvaged` で受け、開始位置が不明な WAV を `positionUnverified` にする形に変え、2026-12-26 に `none` の説明だけを変えた（ビルドしていない。storage.md §15 の表）。実ファイルはまだないので、照合の印（`<!-- file: -->`）は付けていない。実装の作業で印を付ける（[README.md](README.md) §3）。
 
 ---
 
@@ -48,7 +48,7 @@ public enum PartSalvage: Equatable, Sendable {
 public enum UnsavedReconcile: Equatable, Sendable {
     /// 突き合わせる同じ連番の登録済みの WAV
     public enum Salvaged: Equatable, Sendable {
-        /// 登録済みの WAV がない（救済できなかった）
+        /// 登録済みの WAV がない（救済できなかった。audio_chunks に行があっても、ファイルがない missing の行を含む）
         case none
         /// 開始サンプルの分かる WAV（audio_chunks.start_sample とサンプル数）
         case positioned(SampleRange)
