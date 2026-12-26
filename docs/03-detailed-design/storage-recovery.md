@@ -1,0 +1,93 @@
+# MinutesMobile 詳細設計書 ── 保存・確定・復旧（起動時の復旧の純粋関数のコード片）
+
+| 項目 | 内容 |
+| --- | --- |
+| 版 | 1.0（初版・実装前） |
+| 作成日 | 2026-12-20（[storage.md](storage.md) §9 から移した） |
+| 満たす要件 ID | FR-RCV-01・02、FR-SAV-05、INV-10 |
+| 位置づけ | [storage.md](storage.md) の分冊。本文が 2,000 行の上限（[../README.md](../README.md) §2）を超えないよう、起動時の復旧（storage.md §9）の純粋関数のうち、書きかけの救済の計画（§1）と未保存の記録の突き合わせ（§2）のコード片だけを置く。設計の説明（計画ごとの処理・照合の手順・欠落の扱い）・セキュリティ・テスト観点・要件 ID ↔ テストの対応表・申し送りの解決・断定しない事項は storage.md（§9・§11〜§15）に残す（分冊には求めない。[../README.md](../README.md) §2） |
+
+**§1 のコード片は、storage.md から移したときに中身を変えていない。** §2 のコード片は、移す前の 2026-12-20 に、突き合わせの相手を `Salvaged` で受け、開始位置が不明な WAV を `positionUnverified` にする形に変え、2026-12-26 に `none` の説明だけを変えた（ビルドしていない。storage.md §15 の表）。実ファイルはまだないので、照合の印（`<!-- file: -->`）は付けていない。実装の作業で印を付ける（[README.md](README.md) §3）。
+
+---
+
+## 1. 書きかけファイルの救済の計画（`PartSalvage`）
+
+満たす要件: FR-RCV-02 ／ 決定: BD-STO-08
+
+説明（計画ごとの処理）は [storage.md](storage.md) §9 の「書きかけの救済」。
+
+```swift
+/// 書きかけファイルの救済の計画（FR-RCV-02）
+public enum PartSalvage: Equatable, Sendable {
+    /// truncatedSize まで切り詰め、ヘッダを書き直して Chunk にする
+    case salvage(sampleCount: Int, truncatedSize: Int64)
+    /// 0 サンプル・ヘッダより短い・Chunk の上限を超える。削除せず隔離する
+    case quarantine
+
+    public static func plan(fileSize: Int64) -> PartSalvage {
+        let header = Int64(AudioConstants.wavHeaderBytes)
+        let samples = (fileSize - header) / Int64(AudioConstants.bytesPerSample)
+        guard fileSize > header, samples >= 1, samples <= Int64(AudioConstants.chunkSamples) else { return .quarantine }
+        let truncatedSize = header + samples * Int64(AudioConstants.bytesPerSample)
+        return .salvage(sampleCount: Int(samples), truncatedSize: truncatedSize)
+    }
+}
+```
+
+---
+
+## 2. 未保存の記録の突き合わせ（`UnsavedReconcile`）
+
+満たす要件: FR-SAV-05、FR-RCV-01、INV-10 ／ 決定: BD-STO-08
+
+説明（照合の手順と、結果ごとの記録・Barrier の扱い）は [storage.md](storage.md) §9 の「未保存の記録」。
+
+```swift
+/// 未保存の記録と、救済した WAV の突き合わせの結果（基本設計 §8）
+public enum UnsavedReconcile: Equatable, Sendable {
+    /// 突き合わせる同じ連番の登録済みの WAV
+    public enum Salvaged: Equatable, Sendable {
+        /// 登録済みの WAV がない（救済できなかった。audio_chunks に行があっても、ファイルがない missing の行を含む）
+        case none
+        /// 開始サンプルの分かる WAV（audio_chunks.start_sample とサンプル数）
+        case positioned(SampleRange)
+        /// 開始位置が不明な WAV（start_sample が NULL。§4.4 の seal と照合 d が登録する）。サンプル数だけが分かる
+        case unpositioned(sampleCount: Int64)
+    }
+
+    /// 救済済みの範囲が元の範囲と一致した。記録を消してよい
+    case fullySalvaged
+    /// 足りない分が欠落として残る（元の範囲 − 救済した WAV の範囲。前後の 2 つになりうる。救済できなかった場合は元の範囲の全体）
+    case lost([SampleRange])
+    /// 同じ連番の WAV は残っているが、元の範囲のどこにあるかを確かめられない（開始位置が不明な WAV）。WAV を元の範囲の
+    /// どこにも置かないので、救済できなかったサンプルの範囲も決めない。unrecovered は元の範囲のサンプル数 − WAV のサンプル数
+    case positionUnverified(unrecovered: Int64)
+    /// 救済した WAV が元の範囲の外にはみ出す。記録と合わないので invalid にする
+    case inconsistent
+
+    /// 毎回、元の範囲と救済した WAV の範囲（開始と終わりの位置）から求める（前回求めた欠落から差し引かない）。
+    /// WAV がなければ元の範囲の全体を欠落とする。開始位置が不明な WAV は、元の範囲の開始（再試行の位置）に置かずに、
+    /// サンプル数だけで比べる（元の範囲より長ければ収まらないので inconsistent）
+    public static func compare(original: SampleRange, salvaged: Salvaged) -> UnsavedReconcile {
+        let wav: SampleRange
+        switch salvaged {
+        case .none:
+            return .lost([original])
+        case let .unpositioned(sampleCount):
+            guard sampleCount <= original.count else { return .inconsistent }
+            return .positionUnverified(unrecovered: original.count - sampleCount)
+        case let .positioned(range):
+            wav = range
+        }
+        let originalEnd = original.start + original.count
+        let wavEnd = wav.start + wav.count
+        guard wav.start >= original.start, wavEnd <= originalEnd else { return .inconsistent }
+        let rest = [
+            SampleRange(start: original.start, count: wav.start - original.start),
+            SampleRange(start: wavEnd, count: originalEnd - wavEnd),
+        ].compactMap(\.self).filter { $0.count > 0 }
+        return rest.isEmpty ? .fullySalvaged : .lost(rest)
+    }
+}
+```

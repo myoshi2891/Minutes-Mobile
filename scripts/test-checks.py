@@ -7287,8 +7287,9 @@ docs_parent: Optional[Path] = None
 
 
 def docs_case(label: str, want_code: int, want_text: str, name: str = "", old: str = "", new: str = "",
-              options: Optional[List[str]] = None, extra: Optional[Dict[str, Optional[str]]] = None) -> Path:
-    """extra の値が None のファイルは置かない（欠落の試験に使う）。"""
+              options: Optional[List[str]] = None, extra: Optional[Dict[str, Optional[str]]] = None,
+              timeout: Optional[float] = None) -> Path:
+    """extra の値が None のファイルは置かない（欠落の試験に使う）。timeout（秒）を過ぎても終わらなければ失敗とする。"""
     assert docs_parent is not None, "docs_case は test_docs の一時ディレクトリの中で呼ぶ"
     directory = Path(tempfile.mkdtemp(dir=docs_parent))
     files = dict(DOCS)
@@ -7300,7 +7301,8 @@ def docs_case(label: str, want_code: int, want_text: str, name: str = "", old: s
             content = replaced(content, old, new)
         (directory / path).parent.mkdir(parents=True, exist_ok=True)
         (directory / path).write_text(content, encoding="utf-8")
-    expect(f"docs: {label}", [str(SCRIPTS / "verify-docs.py"), "--root", str(directory)] + (options or []), want_code, want_text)
+    expect(f"docs: {label}", [str(SCRIPTS / "verify-docs.py"), "--root", str(directory)] + (options or []), want_code, want_text,
+           timeout)
     return directory
 
 
@@ -8493,6 +8495,104 @@ def run_docs_cases() -> None:
         ("ラベルにタグを含む省略形の参照", "[a <b>x</b>][]\n\n[a <b>x</b>]: missing.md", "missing.md"),
         ("ラベルにタグを含む参照", "[例][a <b>x</b>]\n\n[a <b>x</b>]: missing.md", "missing.md"),
         ("ラベルにタグを含む短縮形の参照", "[a <b>x</b>]\n\n[a <b>x</b>]: missing.md", "missing.md"),
+        # 参照のラベルは最初の「]」で終わる（タグの中の「]」でも終わる。CommonMark でタグが括弧より強く結びつくのはリンクの文だけ）。
+        # リンクの文の中のタグの「]」は、これまでどおり文を閉じない
+        ("ラベルの中のタグの形の「]」で終わる参照", '[例][a <b title="]">x]\n\n[a <b title="]: missing.md', "missing.md"),
+        ("文の中のタグの「]」の後の参照", '[例 <span title="]">x</span>][a]\n\n[a]: missing.md', "missing.md"),
+        # 使用のラベルはエスケープしていない「[」を含まない（CommonMark 0.31.2 §6.3）。含むものは参照にならない（同じラベルの
+        # 定義の形の行があっても）。省略形（[文][]）は文をラベルとして引くので、文も同じ規則で確かめる。エスケープした「[」は
+        # ラベルの文字のまま
+        ("ラベルの中のエスケープしていない「[」で成立しない参照", "[例][a [b]\n\n[a [b]: missing.md", ""),
+        ("省略形の参照の文の中のエスケープしていない「[」", "[a [b][]\n\n[a [b]: missing.md", ""),
+        # 閉じていない「[」が前にあっても、最も内側の「[」からの文を参照として確かめる
+        ("閉じていない「[」の後の省略形の参照", "[外 [a][]\n\n[a]: missing.md", "missing.md"),
+        ("閉じていない「[」の後の参照", "[外 [例][a]\n\n[a]: missing.md", "missing.md"),
+        ("ラベルの中のエスケープした「[」の参照", "[例][a \\[b]\n\n[a \\[b]: missing.md", "missing.md"),
+        # 使用の文の区切りも、直前のバックスラッシュが奇数個の「[」「]」は区切りにしない（エスケープした区切りで定義を引かない）。
+        # 偶数個ならバックスラッシュどうしのエスケープで、区切りのまま。エスケープした区切りの後の「[ラベル]」は短縮形の参照になる
+        ("エスケープした「[」の後の省略形の参照の形", "\\[a][]\n\n[a]: missing.md", ""),
+        ("文の中のエスケープした「]」の後の参照の形", "[例\\][a][b]\n\n[a]: missing.md\n[b]: ../README.md", ""),
+        ("文の中のエスケープした「]」を含む参照", "[例\\]][a]\n\n[a]: missing.md", "missing.md"),
+        ("偶数個のバックスラッシュの後の「[」の省略形の参照", "\\\\[a][]\n\n[a]: missing.md", "missing.md"),
+        ("文の中の偶数個のバックスラッシュの後の「]」の参照", "[例\\\\][a]\n\n[a]: missing.md", "missing.md"),
+        ("エスケープした「[」の後の短縮形の参照", "\\[例][a]\n\n[a]: missing.md", "missing.md"),
+        ("偶数個のバックスラッシュの後の「[」の短縮形の参照", "\\\\[a]\n\n[a]: missing.md", "missing.md"),
+        ("3 個のバックスラッシュの後の「[」の短縮形の参照の形", "\\\\\\[a]\n\n[a]: missing.md", ""),
+        ("文の中のエスケープした「]」の後の短縮形の参照", "[例\\][a]\n\n[a]: missing.md", "missing.md"),
+        # 短縮形の参照から除くのは、成立した参照の閉じる「]」の直後の「[ラベル]」だけ。それ以外のエスケープしていない「]」
+        # （対になる「[」のない「]」・短縮形の参照の後の「]」・タグの形の中で終わったラベルの後の「]」）の直後は短縮形の参照になる。
+        # タグの形の中で終わったラベルの後は、タグの後から読み直して別の短縮形の参照を確かめる
+        ("対になる「[」のない「]」の直後の短縮形の参照", "例][a]\n\n[a]: missing.md", "missing.md"),
+        ("短縮形の参照の後の「]」の直後の短縮形の参照", "[c]][a]\n\n[c]: ../README.md\n[a]: missing.md", "missing.md"),
+        ("タグの形の中で終わったラベルの後の「]」の直後の短縮形の参照",
+         '[例][c <b title="]">x</b>][a]\n\n[c <b title="]: ../README.md\n[a]: missing.md', "missing.md"),
+        # 短縮形の参照のラベルも、エスケープした「[」をラベルの文字のまま読む（CommonMark 0.31.2 §6.3）。単独の走査と、参照・
+        # エスケープした「[」の直後の走査の両方で確かめる。開く「[」がエスケープしてあれば、これまでどおり参照にしない
+        ("短縮形の参照のラベルの中のエスケープした「[」", "[a \\[b]\n\n[a \\[b]: missing.md", "missing.md"),
+        ("参照の直後の短縮形のラベルの中のエスケープした「[」",
+         "[例][c][a \\[b]\n\n[c]: ../README.md\n[a \\[b]: missing.md", "missing.md"),
+        ("エスケープした「[」の後の短縮形のラベルの中のエスケープした「[」", "\\[例][a \\[b]\n\n[a \\[b]: missing.md", "missing.md"),
+        ("エスケープした「[」で始まる短縮形の形のラベルの中のエスケープした「[」", "\\[a \\[b]\n\n[a \\[b]: missing.md", ""),
+        # 短縮形の参照の形はタグを空白にした行で探すが、タグを残した行から取り出したラベルがタグの属性の中のエスケープしていない
+        # 「[」を含めば、ラベルにならない（CommonMark 0.31.2 §6.3）ので定義を引かない。単独の走査と、エスケープした「[」・参照の
+        # 直後の走査の両方で確かめる（括弧のないタグとエスケープした括弧は、上の試験のとおりラベルの文字のまま）
+        ("タグの属性の中の「[」を含む短縮形の参照の形", '[a <span title="[">b</span>]\n\n[a <span title="[">b</span>]: missing.md', ""),
+        ("エスケープした「[」の後のタグの属性の中の「[」を含む短縮形の参照の形",
+         '\\[例][a <span title="[">b</span>]\n\n[a <span title="[">b</span>]: missing.md', ""),
+        ("参照の直後のタグの属性の中の「[」を含む短縮形の参照の形",
+         '[例][c][a <span title="[">b</span>]\n\n[c]: ../README.md\n[a <span title="[">b</span>]: missing.md', ""),
+        # ラベルは 999 文字まで、空白・タブ・行末だけのものはラベルにならない（CommonMark 0.31.2 §6.3）。同じ形の定義の行が
+        # あっても引かない（短縮形・完全形・省略形の 3 つの使用で確かめる）。空白は半角の空白・タブ・行末だけで、全角空白
+        # （U+3000）だけのラベルはラベルのまま。長さと空白は、タグを残した行から取り出したラベルで判定する（タグだけのラベルは
+        # タグを空白にした行では空白だけに見えるが、ラベルになる）
+        ("999 文字のラベルの短縮形の参照", f"[{'a' * 999}]\n\n[{'a' * 999}]: missing.md", "missing.md"),
+        ("1000 文字のラベルの短縮形の参照の形", f"[{'a' * 1000}]\n\n[{'a' * 1000}]: missing.md", ""),
+        ("1000 文字のラベルの参照の形", f"[例][{'a' * 1000}]\n\n[{'a' * 1000}]: missing.md", ""),
+        ("1000 文字の文の省略形の参照の形", f"[{'a' * 1000}][]\n\n[{'a' * 1000}]: missing.md", ""),
+        ("空白だけのラベルの短縮形の参照の形", "例 [ ] 続き\n\n[ ]: missing.md", ""),
+        ("タブだけのラベルの短縮形の参照の形", "例 [\t] 続き\n\n[ ]: missing.md", ""),
+        ("空白だけのラベルの参照の形", "[例][ ]\n\n[ ]: missing.md", ""),
+        ("空白だけの文の省略形の参照の形", "[ ][]\n\n[ ]: missing.md", ""),
+        ("全角空白だけのラベルの短縮形の参照", "例 [　] 続き\n\n[　]: missing.md", "missing.md"),
+        ("タグだけのラベルの短縮形の参照", "[<b></b>]\n\n[<b></b>]: missing.md", "missing.md"),
+        # ラベルの照合でまとめる・除くのも、半角の空白・タブ・行末だけ（CommonMark 0.31.2 §6.3）。全角空白（U+3000）はラベルの文字の
+        # ままなので、見た目の似たラベルを同じものにしない（定義の収集と、短縮形・完全形・省略形の使用のどれも）
+        ("全角空白のラベルの定義と、先に書いた半角空白のラベルの定義", "[a　b]\n\n[a b]: ../README.md\n[a　b]: missing.md", "missing.md"),
+        ("半角空白のラベルの定義と、先に書いた全角空白のラベルの定義", "[a b]\n\n[a　b]: missing.md\n[a b]: ../README.md", ""),
+        ("半角空白の定義だけがある全角空白のラベルの短縮形の参照の形", "[a　b]\n\n[a b]: missing.md", ""),
+        ("半角空白の定義だけがある全角空白のラベルの参照の形", "[例][a　b]\n\n[a b]: missing.md", ""),
+        ("半角空白の定義だけがある全角空白の文の省略形の参照の形", "[a　b][]\n\n[a b]: missing.md", ""),
+        ("全角空白で始まるラベルの短縮形の参照の形", "[　a]\n\n[a]: missing.md", ""),
+        ("連続した空白とタブのラベルの短縮形の参照", "[ a \t b\t]\n\n[a b]: missing.md", "missing.md"),
+        ("対になる「[」のない「]」の直後の空白だけのラベルの形", "例][ ]\n\n[ ]: missing.md", ""),
+        # 直後の「(」がインラインのリンクとして成立しなければ、「[ラベル]」は短縮形の参照に戻る（CommonMark 0.31.2 §6.3）。成立すれば
+        # インラインのリンクが先で、定義を引かない（空のリンク先・次の行に続くリンク先も成立する。リンク先の空白にした行で判定しない）。
+        # 単独の走査と参照の直後の走査の両方で確かめる。開く「[」がエスケープしてあれば、どちらでも文字のまま
+        ("成立しないリンク先の前の短縮形の参照", "[a](x y)\n\n[a]: missing.md", "missing.md"),
+        ("閉じないリンク先の前の短縮形の参照", "[a](../README.md\n\n[a]: missing.md", "missing.md"),
+        ("タグで成立しないリンク先の前の短縮形の参照", "[a](x.md <b>)\n\n[a]: missing.md", "missing.md"),
+        ("参照の直後の成立しないリンク先の前の短縮形の参照", "[例][c][a](x y)\n\n[c]: ../README.md\n[a]: missing.md", "missing.md"),
+        ("成立するリンクの文と同じラベルの定義", "[a](../README.md)\n\n[a]: missing.md", ""),
+        ("参照の直後の成立するリンクの文と同じラベルの定義", "[例][c][a](../README.md)\n\n[c]: ../README.md\n[a]: missing.md", ""),
+        ("次の行のリンク先のリンクの文と同じラベルの定義", "[a](\n../README.md)\n\n[a]: missing.md", ""),
+        ("空のリンク先のリンクの文と同じラベルの定義", "[a]()\n\n[a]: missing.md", ""),
+        ("空の山括弧のリンク先のリンクの文と同じラベルの定義", "[a](<>)\n\n[a]: missing.md", ""),
+        ("エスケープした「[」の後の成立しないリンク先の形", "\\[a](x y)\n\n[a]: missing.md", ""),
+        # リンク先・タイトルの前後の空白は半角の空白・タブ・行末だけで、リンク先は ASCII の制御文字を含まない（CommonMark 0.31.2
+        # §6.3）。制御文字で成立しない内側のリンクの形は、外側のリンクを無効にしない（外側のリンク先を確かめる）。空のリンク先
+        # （空白・行末だけのものを含む）は成立し、これまでどおり外側を無効にする。全角空白はリンク先の文字
+        ("制御文字だけのリンク先の形の外側", "[外 [内](\x0b)](missing.md)", "missing.md"),
+        ("空の山括弧のリンク先の後の制御文字の形の外側", "[外 [内](<>\x0b)](missing.md)", "missing.md"),
+        ("制御文字の後のタイトルの形の外側", '[外 [内](\x0b"題")](missing.md)', "missing.md"),
+        ("リンク先の後の制御文字の形の外側", "[外 [内](../README.md\x0b)](missing.md)", "missing.md"),
+        ("リンク先の中の制御文字の形の外側", "[外 [内](x\x01y)](missing.md)", "missing.md"),
+        ("リンク先の中の DEL の形の外側", "[外 [内](x\x7fy)](missing.md)", "missing.md"),
+        ("制御文字だけのリンク先の形の前の短縮形の参照", "[a](\x0b)\n\n[a]: missing.md", "missing.md"),
+        ("空のリンク先の内側のリンクの外側", "[外 [内]()](missing.md)", ""),
+        ("空の山括弧のリンク先の内側のリンクの外側", "[外 [内](<>)](missing.md)", ""),
+        ("空白とタブだけのリンク先の内側のリンクの外側", "[外 [内]( \t)](missing.md)", ""),
+        ("行末だけのリンク先の内側のリンクの外側", "[外 [内](\n)](missing.md)", ""),
+        ("全角空白で終わるリンク先", "[例](missing.md　)", "missing.md　"),
         # 成立しない外側のリンクのタイトルの逆引用符はコードを開く（コードの中のリンクの形は確かめない）。
         # 成立するリンクのタイトルの逆引用符はコードを開かない（上の「タイトルの中の逆引用符の後のリンク」）
         ("成立しない外側のリンクのタイトルの逆引用符", '[外 [内](../README.md)](../README.md "題 `") [後](missing.md) 続き `', ""),
@@ -8567,6 +8667,13 @@ def run_docs_cases() -> None:
     ):
         docs_case(f"リンクの文の括弧: {label}", 1 if want else 0, f"リンクの先がない: {want}" if want else "OK", basic,
                   "[要件](../01-requirements/requirements.md)", f"[要件](../01-requirements/requirements.md)\n\n{text}")
+    # 開く「[」が続く行も、文字数に比例した時間で終わる（「[」ごとに行の残りを読み直すと 2 乗になり、この長さでは上限の数倍かかる）
+    # エスケープした「[」（直前のバックスラッシュが 1 個・3 個）が続く行も同じ
+    for label, text in (("閉じない「[」", "[" * 40000), ("定義のないラベルの参照の形", "[" * 40000 + "][x]"),
+                        ("省略形の参照の形", "[" * 40000 + "][]"), ("エスケープした「[」", "\\[" * 40000),
+                        ("3 個のバックスラッシュの後の「[」", "\\\\\\[" * 40000)):
+        docs_case(f"「[」が続く行の時間: {label}", 0, "OK", basic, "[要件](../01-requirements/requirements.md)",
+                  f"[要件](../01-requirements/requirements.md)\n\n{text}", timeout=15)
     # 行をまたぐリンクの診断は、リンクが始まる行を示す
     directory = docs_case("行をまたぐリンクの診断の準備", 1, "missing.md", basic, "[要件](../01-requirements/requirements.md)",
                           '[要件](../01-requirements/requirements.md)\n\n前の行\n[例](missing.md\n"題") 後')
@@ -8575,6 +8682,21 @@ def run_docs_cases() -> None:
     code, output = run([str(SCRIPTS / "verify-docs.py"), "--root", str(directory)])
     if f"{basic}:{line}: リンクの先がない: missing.md" not in output or output.count("missing.md") != 1:
         failures.append(f"docs: 行をまたぐリンクの診断の行が違う\n{output.strip()}")
+    # 参照のリンクは 1 か所につき 1 回だけ確かめる（成立した参照のラベルを短縮形として数え直さず、参照の直後・エスケープした
+    # 「[」の後の短縮形を 2 つの走査で重ねて確かめない）。診断の重複は終了コードと文字列では区別できないので、数を数える
+    for label, text in (
+        ("参照のラベル", "[例][a]"),
+        ("参照の直後の短縮形", "[例][c][a]\n\n[c]: ../README.md"),
+        ("エスケープした「[」の後の短縮形", "\\[例][a]"),
+        ("参照の直後の成立しないリンク先の前の短縮形", "[例][c][a](x y)\n\n[c]: ../README.md"),
+    ):
+        directory = docs_case(f"参照のリンクの診断の数の準備: {label}", 1, "missing.md", basic,
+                              "[要件](../01-requirements/requirements.md)",
+                              f"[要件](../01-requirements/requirements.md)\n\n{text}\n\n[a]: missing.md")
+        count += 1
+        code, output = run([str(SCRIPTS / "verify-docs.py"), "--root", str(directory)])
+        if code != 1 or output.count("リンクの先がない: missing.md") != 1:
+            failures.append(f"docs: 参照のリンクの診断が 1 回でない: {label}\n{output.strip()}")
     # コード片の印のパスは空白を含んでよい。照合と書き直しの両方で読み、起点の外・パスのない印は不備として報告する
     spaced = {"scripts/with space.sh": "echo spaced\n"}
     file_marker = "<!-- file: scripts/sample.sh -->"
