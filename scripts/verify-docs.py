@@ -72,7 +72,12 @@ PHASES = re.compile(r"^(MVP|P2|P3)\b")
 # 「|」で始まらないので表のまとまりも区切る（「- 」「### 」「満たす要件:」とも一致しない）
 FENCE_LINE = "\0fence"
 # リンク先の後に続けて書けるタイトル（"…"・'…'・(…)）
-LINK_TITLE = re.compile(r"""\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\))""")
+LINK_TITLE_BODY = r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\))"""
+LINK_TITLE = re.compile(r"\s+" + LINK_TITLE_BODY)
+# インラインのリンクの「(」〜「)」の中の空白（CommonMark 0.31.2 §6.3。半角の空白・タブ・行末だけ）。U+000B などの制御文字と、
+# 全角空白・NBSP は含まない（\s・str.isspace() は使わない）。inline_link_tail が使う
+INLINE_LINK_SPACE = " \t\n"
+INLINE_LINK_TITLE = re.compile(f"[{INLINE_LINK_SPACE}]+" + LINK_TITLE_BODY)
 # 定義のタイトルの、閉じていない始まり（行末まで閉じる区切りがない。行末の「\」は文字としてそのまま）。閉じる区切り → 続きの行の形
 TITLE_OPEN = re.compile(r"""\s+(?:"(?:[^"\\]|\\.)*\\?|'(?:[^'\\]|\\.)*\\?|\((?:[^()\\]|\\.)*\\?)""")
 TITLE_CONTINUED = {'"': re.compile(r"""(?:[^"\\]|\\.)*\\?"""), "'": re.compile(r"""(?:[^'\\]|\\.)*\\?"""),
@@ -671,13 +676,14 @@ def inline_link_tail(text: str, position: int) -> Optional[Tuple[str, int]]:
 
     リンク先は山括弧で囲んだもの（<…>）か、空白を含まず括弧の対がとれたもの（design(v2).md の「)」をリンクの終わりと
     取り違えない。CommonMark と同じ）。その後にタイトルを書ける。空のリンク先（「()」「(<>)」）も成立する（CommonMark）。
-    text は同じ段落の中だけ（改行を含みうる）。
+    リンク先・タイトルの前後の空白は INLINE_LINK_SPACE だけで、山括弧のないリンク先は ASCII の制御文字を含まない（U+000B だけの
+    「(」〜「)」は空のリンク先にならず、成立しない。全角空白はリンク先の文字）。text は同じ段落の中だけ（改行を含みうる）。
     """
     if not text.startswith("(", position):
         return None
     at = position + 1
     # 「(」の直後の空白と改行は読み飛ばす（CommonMark。「[設計]( missing.md)」もリンクとして確かめる）
-    while at < len(text) and text[at] in " \t\n":
+    while at < len(text) and text[at] in INLINE_LINK_SPACE:
         at += 1
     if text.startswith("<", at):
         # 最初のエスケープしていない「>」で閉じる。中のエスケープしていない「<」と改行だけを拒み、エスケープした「\<」「\>」は
@@ -699,7 +705,8 @@ def inline_link_tail(text: str, position: int) -> Optional[Tuple[str, int]]:
         at = close + 1
     else:
         begin, depth = at, 0
-        while at < len(text) and not text[at].isspace():
+        # 半角の空白と ASCII の制御文字で終わる（CommonMark 0.31.2 §6.3）
+        while at < len(text) and text[at] > " " and text[at] != "\x7f":
             # エスケープした文字（「\(」「\)」など）は括弧の対として数えない（CommonMark）。エスケープは check_link が戻す
             if text[at] == "\\" and at + 1 < len(text) and text[at + 1] in ASCII_PUNCTUATION:
                 at += 2
@@ -714,10 +721,10 @@ def inline_link_tail(text: str, position: int) -> Optional[Tuple[str, int]]:
         if depth != 0:
             return None
         destination = text[begin:at]
-    title = LINK_TITLE.match(text, at)
+    title = INLINE_LINK_TITLE.match(text, at)
     if title:
         at = title.end()
-    while at < len(text) and text[at].isspace():
+    while at < len(text) and text[at] in INLINE_LINK_SPACE:
         at += 1
     return (destination, at) if text.startswith(")", at) else None
 
