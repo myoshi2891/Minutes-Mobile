@@ -27,7 +27,7 @@ import sys
 import tempfile
 import urllib.parse
 from pathlib import Path
-from typing import Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_LINES = 2000
@@ -95,20 +95,22 @@ REFERENCE_DESTINATION = re.compile(r"""^[ \t]*(<[^<>\n]+>|[^\s<]\S*)""")
 # エスケープした 1 文字（「\[」「\]」「\\」など）は 1 つの塊として読み飛ばすので、残る「[」「]」はエスケープしていない区切りだけになる
 REFERENCE_DELIMITER = re.compile(r"\\.|[\[\]]")
 # 参照形式のリンクのラベルの中身（CommonMark 0.31.2 §6.3）。エスケープしていない「[」「]」を含まず、エスケープした文字（「\[」
-# 「\]」など）はラベルの文字のまま。省略形（[文][]）で文をラベルとして引くときも、この形で確かめる
-LINK_LABEL_CONTENT = re.compile(r"(?:[^\[\]\\]|\\.)*")
+# 「\]」など）はラベルの文字のまま。省略形（[文][]）で文をラベルとして引くときも、この形で確かめる。ラベルは続きの行に
+# またがってよいので、行末の前のバックスラッシュもラベルの文字として読む（re.S）
+LINK_LABEL_CONTENT = re.compile(r"(?:[^\[\]\\]|\\.)*", re.S)
 # ラベルの中身の文字数の上限（CommonMark 0.31.2 §6.3。括弧の中の 999 文字まで）。link_label_key が確かめる
 LINK_LABEL_MAX_LENGTH = 999
 # ラベルの照合で 1 つの空白にまとめる空白（CommonMark 0.31.2 §6.3。半角の空白・タブ・行末だけ）。reference_label が使う
 LABEL_SPACE = re.compile(r"[ \t\r\n]+")
 # 参照形式のリンクのラベル（[ラベル]）。エスケープしていない最初の「]」で終わり、その前にエスケープしていない「[」があれば
 # ラベルにならない（CommonMark。タグを残した行で読む）
-REFERENCE_LINK_LABEL = re.compile(r"\[(" + LINK_LABEL_CONTENT.pattern + r")\]")
-# 短縮形の参照のリンク（[ラベル]）。直後に「[」が続くもの（ほかの形のリンク）・脚注（[^1]）は除く。エスケープした「[」は
+REFERENCE_LINK_LABEL = re.compile(r"\[(" + LINK_LABEL_CONTENT.pattern + r")\]", re.S)
+# 短縮形の参照のリンク（[ラベル]）。脚注（[^1]）は除く。直後に「[]」かラベルが続くもの（ほかの形のリンク。label_follows で
+# 判定する。直後の「[」がラベルにならなければ短縮形の参照のまま）は呼び出し側で除く。エスケープした「[」は
 # SHORTCUT_SCAN で除き、成立した参照の閉じる「]」の直後のもの（[文][ラベル] の後半）と、成立したインラインのリンクの文
 # （[文](リンク先)。link_destinations が返す位置で判定する。「(」が続いても成立しなければ短縮形の参照になる）は呼び出し側で除く。
 # ラベルの中身は LINK_LABEL_CONTENT と同じ形（空を除く）で、エスケープした「[」「]」はラベルの文字のまま（「[a \[b]」）
-SHORTCUT_LINK = re.compile(r"\[(?!\^)((?:[^\[\]\\]|\\.)+)\](?!\[)")
+SHORTCUT_LINK = re.compile(r"\[(?!\^)((?:[^\[\]\\]|\\.)+)\]")
 # 行の中の短縮形の参照の走査。エスケープした 1 文字を行の先頭から塊で読み飛ばす（ラベルのない一致になる）ので、直前のバックスラッシュが
 # 奇数個の「[」からは読み始めず、偶数個なら読み始める。エスケープした「[」ごとに行の残りを読み直さない（時間が文字数の 2 乗にならない）
 SHORTCUT_SCAN = re.compile(r"\\.|" + SHORTCUT_LINK.pattern)
@@ -729,6 +731,29 @@ def inline_link_tail(text: str, position: int) -> Optional[Tuple[str, int]]:
     return (destination, at) if text.startswith(")", at) else None
 
 
+def label_follows(text: str, position: int) -> bool:
+    """position（「[ラベル]」の「]」の直後）に「[]」かリンクのラベルが続くか。続けば「[ラベル]」は短縮形の参照にならない（後ろの
+    ラベルに定義がなくても同じ）。空白だけ・エスケープしていない「[」を含む・閉じない・999 文字を超える「[…」はラベルにならない
+    （CommonMark 0.31.2 §6.3）ので、短縮形の参照のまま。text はタグを残した文で、同じ段落の続きの行を含む（ラベルは行をまたげる）。"""
+    found = REFERENCE_LINK_LABEL.match(text, position)
+    return found is not None and (not found.group(1) or link_label_key(found.group(1)) is not None)
+
+
+def reference_end(text: str, start: Optional[int], position: int, definitions: Mapping[str, str]) -> Optional[int]:
+    """リンクの文を閉じる「]」の直後（position）で、定義のある参照が成立すれば参照の終わりの位置を、成立しなければ None を返す。
+
+    完全形（[文][ラベル]）・省略形（[文][]）はラベルの「]」の直後、短縮形（[文]）は position を返す。start は文の始まり（文の中に
+    ほかの「[」「]」がある・文が前の行から続く場合は None で、文をラベルとして引かない）。text は label_follows と同じ文。"""
+    labelled = REFERENCE_LINK_LABEL.match(text, position)
+    key = link_label_key(labelled.group(1)) if labelled is not None else None
+    if labelled is not None and key is not None:
+        return labelled.end() if key in definitions else None
+    own = link_label_key(text[start:position - 1]) if start is not None and not text.startswith("^", start) else None
+    if own is None or own not in definitions:
+        return None
+    return labelled.end() if labelled is not None and not labelled.group(1) else position
+
+
 def mask_code_spans(text: str, keep_tags: bool = False) -> str:
     """段落の文（続きの行を改行でつないだもの）の、インラインのコードを空白に置き換え、HTML のコメントを除いて返す。
     どちらも改行は残す（呼び出し側が行に戻し、診断の行番号を保つ）。
@@ -744,7 +769,8 @@ def mask_code_spans(text: str, keep_tags: bool = False) -> str:
       文字どおりで、中のコメントの形はコメントにしない。閉じる連続がなければ文字のまま読む。
     - リンクの文を閉じる「]」に、成立するリンク先とタイトル（inline_link_tail）が続けば、閉じる「)」までをそのまま残す。
       リンク先・タイトルの中の逆引用符はコードの区切りにしない（「]」の前に始まったコードは、そのまま「]」を含む）。
-      「[」がまだリンクの始まりになりうるかは link_destinations と同じ規則（Opener の active）で決める。内側のリンクが成立して
+      「[」がまだリンクの始まりになりうるかは link_destinations と同じ規則（Opener の active）で決める。ただし参照の定義は
+      見ない（定義のある参照の後の「(…)」も、参照を囲む「[」の後の「(…)」も、リンク先として残しうる）。内側のリンクが成立して
       成立しない外側のリンクのタイトルの逆引用符は、コードの区切りとして読む。
     """
     out: List[str] = []
@@ -814,7 +840,8 @@ def mask_code_spans(text: str, keep_tags: bool = False) -> str:
 
 def link_destinations(line: str, openers: Optional[List[Opener]] = None,
                       following: Sequence[str] = (),
-                      tagged: Optional[Sequence[str]] = None) -> Tuple[List[str], List[Opener], List[str], Set[int]]:
+                      tagged: Optional[Sequence[str]] = None,
+                      definitions: Optional[Mapping[str, str]] = None) -> Tuple[List[str], List[Opener], List[str], Set[int]]:
     """行の中のインラインのリンクのリンク先と、行末で開いたままの「[」と、リンク先とタイトルの中を空白にした行（following を含む）と、
     成立したリンクの文を閉じる「]」の位置を返す（空白にした行からは、「(」が成立したリンク先の始まりかを読み直せない）。
 
@@ -832,7 +859,11 @@ def link_destinations(line: str, openers: Optional[List[Opener]] = None,
     tagged は line と following の、タグを残した版（mask_code_spans の keep_tags。位置は同じ）。渡されれば、リンク先とタイトルは
     タグを残した文でも同じ位置で成立する場合だけ成立とする（タグを空白にすると、「[例](x.md <b>)」のようにタグの位置が空白になって
     成立しないリンクが成立して見える。成立するリンクの「(」〜「)」は mask_code_spans がタグを含めてそのまま残すので、両者は一致する）。
-    「[」「]」とコードの区切りの判定は、これまでどおりタグを空白にした文で行う。"""
+    「[」「]」とコードの区切りの判定は、これまでどおりタグを空白にした文で行う。
+
+    definitions は参照の定義（ラベルの鍵 → リンク先）。「]」の後にインラインのリンクが成立しなければ、定義のある参照が成立するかを
+    確かめる（reference_end）。完全形・省略形が成立すればラベルの後ろから読み続け、ラベルを次のリンクの文としない（「[x][b](y.md)」の
+    「(y.md)」は文字）。参照もリンクなので、画像でなければ囲む「[」をリンクの始まりにしない。参照のリンク先は呼び出し側が確かめる。"""
     found: List[str] = []
     closed: Set[int] = set()
     stack = list(openers or [])
@@ -841,13 +872,18 @@ def link_destinations(line: str, openers: Optional[List[Opener]] = None,
     rest = text
     position = 0
     previous = ""  # 直前に読んだ文字（エスケープは「\\」と続く文字を 1 回で読むので、エスケープした「!」は残らない）
+    innermost: Optional[int] = None  # この行で最後に開いた「[」の直後（その後に「]」があれば None。中に括弧のない文の始まり）
     while position < len(line):
         char = text[position]
         before, previous = previous, char
         position += 2 if char == "\\" and text[position + 1:position + 2] in tuple(ASCII_PUNCTUATION) else 1
         if char == "[":
             stack.append(Opener(before == "!"))
-        if char != "]" or not stack:
+            innermost = position
+        if char != "]":
+            continue
+        start, innermost = innermost, None
+        if not stack:
             continue
         opener = stack.pop()
         if not opener.active:
@@ -864,9 +900,19 @@ def link_destinations(line: str, openers: Optional[List[Opener]] = None,
             rest = rest[:position + 1] + re.sub(r"[^\n]", " ", rest[position + 1:at]) + rest[at:]
             position = at + 1  # リンク先の中の括弧を、リンクの文の括弧と数えない
             previous = ""
-            if not opener.image:
-                for outer in stack:
-                    outer.active = outer.active and outer.image
+        else:
+            end = reference_end(original, start, position, definitions or {})
+            if end is None:
+                continue
+            if end > position:
+                # ラベルが続きの行で終わるなら、続きの行のラベルの部分を空白にする（「]」で囲む「[」を閉じない）
+                cut = max(position, len(line))
+                rest = rest[:cut] + re.sub(r"[^\n]", " ", rest[cut:end]) + rest[max(cut, end):]
+                position = end
+                previous = ""
+        if not opener.image:
+            for outer in stack:
+                outer.active = outer.active and outer.image
     return found, stack, rest.split("\n"), closed
 
 
@@ -1605,9 +1651,10 @@ class Checker:
                         if not joined:
                             break
                         pending.append(later)
-                targets, openers, (line, *pending), inline = link_destinations(line, openers, pending,
-                                                                               tagged[at:at + 1 + len(pending)])
+                paragraph_lines = tagged[at:at + 1 + len(pending)]
+                targets, openers, (line, *pending), inline = link_destinations(line, openers, pending, paragraph_lines, definitions)
                 original = tagged[at]
+                joined_original = "\n".join(paragraph_lines)  # original と続きの行（label_follows が読む。original の部分の位置は同じ）
 
                 def label_at(found: "re.Match[str]", group: int) -> str:
                     return original[found.start(group):found.end(group)]
@@ -1621,12 +1668,12 @@ class Checker:
                     return definitions.get(key) if key is not None else None
 
                 def adjacent_shortcut(at: int) -> int:
-                    """at から始まる「[ラベル]」（後ろに「[」が続かず、インラインのリンクの文でないもの）を短縮形の参照として確かめ、
-                    読み終えた位置を返す。
+                    """at から始まる「[ラベル]」（後ろに「[]」かラベルが続かず、インラインのリンクの文でないもの）を短縮形の参照として
+                    確かめ、読み終えた位置を返す。
                     SHORTCUT_SCAN の繰り返しは、成立した参照の閉じる「]」（consumed）の直後の「[」を除くので、参照の直後の
                     短縮形の参照はここで確かめる。"""
                     adjacent = SHORTCUT_LINK.match(line, at)
-                    if adjacent is None or adjacent.end() - 1 in inline:
+                    if adjacent is None or adjacent.end() - 1 in inline or label_follows(joined_original, adjacent.end()):
                         return at
                     shortcut = shortcut_target(adjacent)
                     if shortcut is not None:
@@ -1672,18 +1719,18 @@ class Checker:
                         continue
                     targets.append(target)
                     consumed.update((position - 1, labelled.end() - 1))
-                    # 直後に続く「[ラベル]」（後ろに「[」が続かないもの）は短縮形の参照になりうる（後ろに「[」が続くものは、
+                    # 直後に続く「[ラベル]」（後ろに「[]」かラベルが続かないもの）は短縮形の参照になりうる（続くものは、
                     # 次の繰り返しが参照として読む）。ラベルがタグの形の中の「]」で終われば、ここは空白にしたタグの中なので
                     # 何も読まず、タグの後の「[ラベル]」は下の繰り返しが確かめる
                     position = adjacent_shortcut(labelled.end())
                 # 定義のないラベルはリンクにならない（定義の行は上で読み飛ばした）。エスケープした文字（ラベルのない一致）と、成立した参照の
                 # 閉じる「]」の直後の「[」（[文][ラベル] の後半と、上の繰り返しが確かめた参照の直後の短縮形）と、成立したインラインの
-                # リンクの文は除く。
+                # リンクの文と、直後に「[]」かラベルが続くもの（定義がなくても短縮形にならない。label_follows）は除く。
                 # それ以外の「]」（対になる「[」のない「]」・エスケープした「]」・定義のない参照の形の「]」・タグの形の中で
                 # 終わったラベルの後の「]」）の直後の「[ラベル]」は短縮形の参照になりうる（「a][b]」「[a\][b]」の [b]）
                 for shortcut_found in SHORTCUT_SCAN.finditer(line):
                     if (shortcut_found.group(1) is None or shortcut_found.start() - 1 in consumed
-                            or shortcut_found.end() - 1 in inline):
+                            or shortcut_found.end() - 1 in inline or label_follows(joined_original, shortcut_found.end())):
                         continue
                     target = shortcut_target(shortcut_found)
                     if target is not None:
