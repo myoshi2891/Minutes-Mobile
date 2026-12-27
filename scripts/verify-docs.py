@@ -754,7 +754,7 @@ def reference_end(text: str, start: Optional[int], position: int, definitions: M
     return labelled.end() if labelled is not None and not labelled.group(1) else position
 
 
-def mask_code_spans(text: str, keep_tags: bool = False) -> str:
+def mask_code_spans(text: str, keep_tags: bool = False, definitions: Optional[Mapping[str, str]] = None) -> str:
     """段落の文（続きの行を改行でつないだもの）の、インラインのコードを空白に置き換え、HTML のコメントを除いて返す。
     どちらも改行は残す（呼び出し側が行に戻し、診断の行番号を保つ）。
 
@@ -769,13 +769,17 @@ def mask_code_spans(text: str, keep_tags: bool = False) -> str:
       文字どおりで、中のコメントの形はコメントにしない。閉じる連続がなければ文字のまま読む。
     - リンクの文を閉じる「]」に、成立するリンク先とタイトル（inline_link_tail）が続けば、閉じる「)」までをそのまま残す。
       リンク先・タイトルの中の逆引用符はコードの区切りにしない（「]」の前に始まったコードは、そのまま「]」を含む）。
-      「[」がまだリンクの始まりになりうるかは link_destinations と同じ規則（Opener の active）で決める。ただし参照の定義は
-      見ない（定義のある参照の後の「(…)」も、参照を囲む「[」の後の「(…)」も、リンク先として残しうる）。内側のリンクが成立して
+      「[」がまだリンクの始まりになりうるかは link_destinations と同じ規則（Opener の active）で決める。内側のリンクが成立して
       成立しない外側のリンクのタイトルの逆引用符は、コードの区切りとして読む。
+    - リンク先が続かなければ、definitions（参照の定義）のある参照が成立するかを確かめる（reference_end）。完全形・省略形は、
+      ラベルの「]」までをそのまま残し（ラベルの中の逆引用符はコードの区切りにしない）、その後の「(…)」はリンク先ではなく文字として
+      読む（中の逆引用符はコードの区切り）。画像でない参照を囲む「[」の後の「(…)」も同じ。定義がなければ、これまでどおり
+      「[ラベル](…)」のリンク先を残す。ラベルは、タグを空白にする前の text の文字で照合する（keep_tags によらず同じ判定になる）。
     """
     out: List[str] = []
     position = 0
     openers: List[Opener] = []  # 閉じていない「[」（リンクの文を閉じる「]」の判定に使う）
+    innermost: Optional[int] = None  # 最後に開いた「[」の直後（その後に「]」があれば None。link_destinations と同じ）
     previous = ""  # 直前に読んだ文字（画像の「![」の判定に使う）
     while position < len(text):
         char = text[position]
@@ -819,15 +823,20 @@ def mask_code_spans(text: str, keep_tags: bool = False) -> str:
             continue
         if char == "[":
             openers.append(Opener(previous == "!"))
+            innermost = position + 1
         elif char == "]" and openers:
+            start, innermost = innermost, None
             opener = openers.pop()
-            tail = inline_link_tail(text, position + 1) if opener.active else None
-            if tail is not None:
-                out.append(text[position:tail[1] + 1])
-                position = tail[1] + 1
+            end: Optional[int] = None  # 成立したリンク・参照の終わり
+            if opener.active:
+                tail = inline_link_tail(text, position + 1)
+                end = tail[1] + 1 if tail is not None else reference_end(text, start, position + 1, definitions or {})
+            if end is not None:
+                out.append(text[position:end])
+                position = end
                 previous = ""
-                # リンクの中にリンクは入らない（link_destinations と同じ）。画像でないリンクが成立したら、囲む画像でない「[」は
-                # リンクの始まりにならない
+                # リンクの中にリンクは入らない（link_destinations と同じ）。画像でないリンク・参照が成立したら、囲む画像でない
+                # 「[」はリンクの始まりにならない
                 if not opener.image:
                     for outer in openers:
                         outer.active = outer.active and outer.image
@@ -1632,10 +1641,10 @@ class Checker:
                 if not entry[2] and paragraph:
                     # コメントは表示されないので除き、コードは空白に置き換える（どちらも改行は残して行を保つ）
                     source = "\n".join(line for _, line, _ in paragraph)
-                    joined = mask_code_spans(source)
+                    joined = mask_code_spans(source, definitions=definitions)
                     for (number, _, continues), line in zip(paragraph, joined.split("\n")):
                         masked.append((number, line, continues))
-                    tagged.extend(mask_code_spans(source, keep_tags=True).split("\n"))
+                    tagged.extend(mask_code_spans(source, keep_tags=True, definitions=definitions).split("\n"))
                     paragraph = []
                 paragraph.append(entry)
             entries = masked
