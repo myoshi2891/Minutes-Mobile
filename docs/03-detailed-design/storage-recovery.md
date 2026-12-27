@@ -7,7 +7,7 @@
 | 満たす要件 ID | FR-RCV-01・02、FR-SAV-05、INV-10 |
 | 位置づけ | [storage.md](storage.md) の分冊。本文が 2,000 行の上限（[../README.md](../README.md) §2）を超えないよう、起動時の復旧（storage.md §9）の純粋関数のうち、書きかけの救済の計画（§1）と未保存の記録の突き合わせ（§2）のコード片だけを置く。設計の説明（計画ごとの処理・照合の手順・欠落の扱い）・セキュリティ・テスト観点・要件 ID ↔ テストの対応表・申し送りの解決・断定しない事項は storage.md（§9・§11〜§15）に残す（分冊には求めない。[../README.md](../README.md) §2） |
 
-**§1 のコード片は、storage.md から移したときに中身を変えていない。** §2 のコード片は、移す前の 2026-12-20 に、突き合わせの相手を `Salvaged` で受け、開始位置が不明な WAV を `positionUnverified` にする形に変え、2026-12-26 に `none` の説明だけを変え、2026-12-28 に `compare` が印 `originalEndUnconfirmed` を受け取る形にして `coveredEndUnconfirmed` を足した（実装の型・テストとしてはビルドしていない。storage.md §15 の表）。実ファイルはまだないので、照合の印（`<!-- file: -->`）は付けていない。実装の作業で印を付ける（[README.md](README.md) §3）。
+**§1 のコード片は、storage.md から移したときに中身を変えていない。** §2 のコード片は、移す前の 2026-12-20 に、突き合わせの相手を `Salvaged` で受け、開始位置が不明な WAV を `positionUnverified` にする形に変え、2026-12-26 に `none` の説明だけを変え、2026-12-28 に `compare` が印 `originalEndUnconfirmed` を受け取る形にして `coveredEndUnconfirmed` を足し、同日にその説明だけを改めた（実装の型・テストとしてはビルドしていない。storage.md §15 の表）。実ファイルはまだないので、照合の印（`<!-- file: -->`）は付けていない。実装の作業で印を付ける（[README.md](README.md) §3）。
 
 ---
 
@@ -58,8 +58,8 @@ public enum UnsavedReconcile: Equatable, Sendable {
 
     /// 救済済みの範囲が元の範囲と一致した。記録を消してよい（元の範囲の終わりが確かめられている記録だけ）
     case fullySalvaged
-    /// 分かっている元の範囲はすべて WAV にあるが、元の範囲の終わりが確かめられていない（originalEndUnconfirmed）。欠落はなく、
-    /// Barrier の不成立の理由にもしないが、記録は Barrier を通過させる直前か例外確定まで消さない（storage.md §9 の未保存の記録の手順 3）
+    /// 分かっている元の範囲はすべて WAV にあるが、元の範囲の終わりが確かめられていない（originalEndUnconfirmed）。元の Chunk の
+    /// 全体が WAV にあることは確かめられないので、記録を残し、承認なしに確定しない（lostUnsaved として渡す。storage.md §9 の未保存の記録の手順 3）
     case coveredEndUnconfirmed
     /// 足りない分が欠落として残る（元の範囲 − 救済した WAV の範囲。前後の 2 つになりうる。救済できなかった場合は元の範囲の全体）
     case lost([SampleRange])
