@@ -755,7 +755,7 @@ def reference_end(text: str, start: Optional[int], position: int, definitions: M
 
 
 def mask_code_spans(text: str, keep_tags: bool = False, definitions: Optional[Mapping[str, str]] = None) -> str:
-    """段落の文（続きの行を改行でつないだもの）の、インラインのコードを空白に置き換え、HTML のコメントを除いて返す。
+    """段落の文（続きの行を改行でつないだもの）の、インラインのコードと HTML のコメントを、同じ長さの空白に置き換えて返す。
     どちらも改行は残す（呼び出し側が行に戻し、診断の行番号を保つ）。
 
     文の順に読み、先に始まったものが勝つ（CommonMark）:
@@ -764,7 +764,7 @@ def mask_code_spans(text: str, keep_tags: bool = False, definitions: Optional[Ma
     - コメント（<!-- … -->）は行をまたいでよい。中の逆引用符はコードの区切りにしない。閉じていなければ文字のまま読む。
     - HTML の開始タグ・終了タグ（RAW_HTML_TAG）は 1 つの塊として空白に置き換える。属性の中の「[」「]」・逆引用符は、リンクの
       括弧（囲むリンクを無効にする内側のリンク）にもコードの区切りにもしない。タグの外の入れ子のリンクは、これまでどおり外側を無効にする。
-      keep_tags が真なら、タグを空白にせずそのまま残す（ほかは同じで、結果の長さと位置も同じ）。参照のラベルの文字を取り出すのに使う。
+      keep_tags が真なら、タグとコメントを空白にせずそのまま残す（ほかは同じで、結果の長さと位置も同じ）。参照のラベルの文字を取り出すのに使う。
     - 逆引用符の連続は、同じ長さの連続で閉じるインラインのコードを開く（改行も中身に含む）。コードの中のバックスラッシュは
       文字どおりで、中のコメントの形はコメントにしない。閉じる連続がなければ文字のまま読む。
     - リンクの文を閉じる「]」に、成立するリンク先とタイトル（inline_link_tail）が続けば、閉じる「)」までをそのまま残す。
@@ -792,7 +792,10 @@ def mask_code_spans(text: str, keep_tags: bool = False, definitions: Optional[Ma
         if text.startswith("<!--", position):
             close = text.find("-->", position + 4)
             if close >= 0:
-                out.append("\n" * text.count("\n", position, close + 3))
+                # タグと同じく、同じ長さの空白にするか（前後の文字をつなげない）、keep_tags ではそのまま残す（コメントの文字も
+                # 参照のラベルの一部で、除くと「[a<!-- x -->]」が別のラベル「a」の定義に当たる）
+                comment = text[position:close + 3]
+                out.append(comment if keep_tags else "".join("\n" if item == "\n" else " " for item in comment))
                 position = close + 3
                 previous = ""
                 continue
@@ -1639,7 +1642,7 @@ class Checker:
             paragraph: List[Tuple[int, str, bool]] = []
             for entry in entries + [(0, "", False)]:
                 if not entry[2] and paragraph:
-                    # コメントは表示されないので除き、コードは空白に置き換える（どちらも改行は残して行を保つ）
+                    # コメントとコードは、同じ長さの空白に置き換える（どちらも改行は残して行を保つ）
                     source = "\n".join(line for _, line, _ in paragraph)
                     joined = mask_code_spans(source, definitions=definitions)
                     for (number, _, continues), line in zip(paragraph, joined.split("\n")):
