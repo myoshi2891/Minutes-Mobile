@@ -103,7 +103,7 @@ LINK_LABEL_MAX_LENGTH = 999
 # ラベルの照合で 1 つの空白にまとめる空白（CommonMark 0.31.2 §6.3。半角の空白・タブ・行末だけ）。reference_label が使う
 LABEL_SPACE = re.compile(r"[ \t\r\n]+")
 # 参照形式のリンクのラベル（[ラベル]）。エスケープしていない最初の「]」で終わり、その前にエスケープしていない「[」があれば
-# ラベルにならない（CommonMark。タグを残した行で読む）
+# ラベルにならない（CommonMark。空白にする前の行で読む）
 REFERENCE_LINK_LABEL = re.compile(r"\[(" + LINK_LABEL_CONTENT.pattern + r")\]", re.S)
 # 短縮形の参照のリンク（[ラベル]）。脚注（[^1]）は除く。直後に「[]」かラベルが続くもの（ほかの形のリンク。label_follows で
 # 判定する。直後の「[」がラベルにならなければ短縮形の参照のまま）は呼び出し側で除く。エスケープした「[」は
@@ -734,7 +734,8 @@ def inline_link_tail(text: str, position: int) -> Optional[Tuple[str, int]]:
 def label_follows(text: str, position: int) -> bool:
     """position（「[ラベル]」の「]」の直後）に「[]」かリンクのラベルが続くか。続けば「[ラベル]」は短縮形の参照にならない（後ろの
     ラベルに定義がなくても同じ）。空白だけ・エスケープしていない「[」を含む・閉じない・999 文字を超える「[…」はラベルにならない
-    （CommonMark 0.31.2 §6.3）ので、短縮形の参照のまま。text はタグを残した文で、同じ段落の続きの行を含む（ラベルは行をまたげる）。"""
+    （CommonMark 0.31.2 §6.3）ので、短縮形の参照のまま。text は空白にする前の文（コード・タグ・コメントの
+    文字もラベルの一部）で、同じ段落の続きの行を含む（ラベルは行をまたげる）。"""
     found = REFERENCE_LINK_LABEL.match(text, position)
     return found is not None and (not found.group(1) or link_label_key(found.group(1)) is not None)
 
@@ -754,7 +755,7 @@ def reference_end(text: str, start: Optional[int], position: int, definitions: M
     return labelled.end() if labelled is not None and not labelled.group(1) else position
 
 
-def mask_code_spans(text: str, keep_tags: bool = False, definitions: Optional[Mapping[str, str]] = None) -> str:
+def mask_code_spans(text: str, definitions: Optional[Mapping[str, str]] = None) -> str:
     """段落の文（続きの行を改行でつないだもの）の、インラインのコードと HTML のコメントを、同じ長さの空白に置き換えて返す。
     どちらも改行は残す（呼び出し側が行に戻し、診断の行番号を保つ）。
 
@@ -764,7 +765,6 @@ def mask_code_spans(text: str, keep_tags: bool = False, definitions: Optional[Ma
     - コメント（<!-- … -->）は行をまたいでよい。中の逆引用符はコードの区切りにしない。閉じていなければ文字のまま読む。
     - HTML の開始タグ・終了タグ（RAW_HTML_TAG）は 1 つの塊として空白に置き換える。属性の中の「[」「]」・逆引用符は、リンクの
       括弧（囲むリンクを無効にする内側のリンク）にもコードの区切りにもしない。タグの外の入れ子のリンクは、これまでどおり外側を無効にする。
-      keep_tags が真なら、タグとコメントを空白にせずそのまま残す（ほかは同じで、結果の長さと位置も同じ）。参照のラベルの文字を取り出すのに使う。
     - 逆引用符の連続は、同じ長さの連続で閉じるインラインのコードを開く（改行も中身に含む）。コードの中のバックスラッシュは
       文字どおりで、中のコメントの形はコメントにしない。閉じる連続がなければ文字のまま読む。
     - リンクの文を閉じる「]」に、成立するリンク先とタイトル（inline_link_tail）が続けば、閉じる「)」までをそのまま残す。
@@ -774,7 +774,7 @@ def mask_code_spans(text: str, keep_tags: bool = False, definitions: Optional[Ma
     - リンク先が続かなければ、definitions（参照の定義）のある参照が成立するかを確かめる（reference_end）。完全形・省略形は、
       ラベルの「]」までをそのまま残し（ラベルの中の逆引用符はコードの区切りにしない）、その後の「(…)」はリンク先ではなく文字として
       読む（中の逆引用符はコードの区切り）。画像でない参照を囲む「[」の後の「(…)」も同じ。定義がなければ、これまでどおり
-      「[ラベル](…)」のリンク先を残す。ラベルは、タグを空白にする前の text の文字で照合する（keep_tags によらず同じ判定になる）。
+      「[ラベル](…)」のリンク先を残す。ラベルは、空白にする前の text の文字で照合する。
     """
     out: List[str] = []
     position = 0
@@ -792,20 +792,16 @@ def mask_code_spans(text: str, keep_tags: bool = False, definitions: Optional[Ma
         if text.startswith("<!--", position):
             close = text.find("-->", position + 4)
             if close >= 0:
-                # タグと同じく、同じ長さの空白にするか（前後の文字をつなげない）、keep_tags ではそのまま残す（コメントの文字も
-                # 参照のラベルの一部で、除くと「[a<!-- x -->]」が別のラベル「a」の定義に当たる）
-                comment = text[position:close + 3]
-                out.append(comment if keep_tags else "".join("\n" if item == "\n" else " " for item in comment))
+                # タグと同じく、同じ長さの空白にする（前後の文字をつなげない）
+                out.append("".join("\n" if item == "\n" else " " for item in text[position:close + 3]))
                 position = close + 3
                 previous = ""
                 continue
         if char == "<":
             tag = RAW_HTML_TAG.match(text, position)
             if tag is not None:
-                # タグは表示されない 1 つの塊。属性の中の括弧で、囲むリンクを無効にしない（改行は残す）。keep_tags では
-                # 同じ位置にタグの文字を残す（参照のラベルを定義と照合し、ラベルの終わりの「]」を探すため。ほかの区切りの判定は
-                # keep_tags なしの結果で行う）
-                out.append(tag.group(0) if keep_tags else "".join("\n" if item == "\n" else " " for item in tag.group(0)))
+                # タグは表示されない 1 つの塊。属性の中の括弧で、囲むリンクを無効にしない（改行は残す）
+                out.append("".join("\n" if item == "\n" else " " for item in tag.group(0)))
                 position = tag.end()
                 previous = ""
                 continue
@@ -852,7 +848,7 @@ def mask_code_spans(text: str, keep_tags: bool = False, definitions: Optional[Ma
 
 def link_destinations(line: str, openers: Optional[List[Opener]] = None,
                       following: Sequence[str] = (),
-                      tagged: Optional[Sequence[str]] = None,
+                      unmasked: Optional[Sequence[str]] = None,
                       definitions: Optional[Mapping[str, str]] = None) -> Tuple[List[str], List[Opener], List[str], Set[int]]:
     """行の中のインラインのリンクのリンク先と、行末で開いたままの「[」と、リンク先とタイトルの中を空白にした行（following を含む）と、
     成立したリンクの文を閉じる「]」の位置を返す（空白にした行からは、「(」が成立したリンク先の始まりかを読み直せない）。
@@ -868,10 +864,10 @@ def link_destinations(line: str, openers: Optional[List[Opener]] = None,
     「[」はリンクの始まりにしない（画像を含むリンクは成立する。CommonMark と同じ）。リンク先は山括弧で囲んだもの（<…>）か、空白を含まず括弧の対が
     とれたもの（design(v2).md の「)」をリンクの終わりと取り違えない。CommonMark と同じ）。その後にタイトルを書ける。
 
-    tagged は line と following の、タグを残した版（mask_code_spans の keep_tags。位置は同じ）。渡されれば、リンク先とタイトルは
-    タグを残した文でも同じ位置で成立する場合だけ成立とする（タグを空白にすると、「[例](x.md <b>)」のようにタグの位置が空白になって
-    成立しないリンクが成立して見える。成立するリンクの「(」〜「)」は mask_code_spans がタグを含めてそのまま残すので、両者は一致する）。
-    「[」「]」とコードの区切りの判定は、これまでどおりタグを空白にした文で行う。
+    unmasked は line と following の、コード・タグ・コメントを空白にする前の文（mask_code_spans に渡したもの。位置は同じ）。渡されれば、
+    参照のラベルはこの文で読み（空白にした文では、別のラベルや空白だけのラベルに見える）、リンク先とタイトルはこの文でも同じ位置で
+    成立する場合だけ成立とする（空白にすると、「[例](x.md <b>)」「[例](x.md `b`)」のように、成立しないリンクが成立して見える。
+    成立するリンクの「(」〜「)」は mask_code_spans がそのまま残すので、両者は一致する）。「[」「]」の走査は、空白にした文で行う。
 
     definitions は参照の定義（ラベルの鍵 → リンク先）。「]」の後にインラインのリンクが成立しなければ、定義のある参照が成立するかを
     確かめる（reference_end）。完全形・省略形が成立すればラベルの後ろから読み続け、ラベルを次のリンクの文としない（「[x][b](y.md)」の
@@ -880,7 +876,7 @@ def link_destinations(line: str, openers: Optional[List[Opener]] = None,
     closed: Set[int] = set()
     stack = list(openers or [])
     text = "\n".join([line, *following])
-    original = "\n".join(tagged) if tagged is not None else text
+    original = "\n".join(unmasked) if unmasked is not None else text
     rest = text
     position = 0
     previous = ""  # 直前に読んだ文字（エスケープは「\\」と続く文字を 1 回で読むので、エスケープした「!」は残らない）
@@ -1106,8 +1102,8 @@ def reference_label(label: str) -> str:
 
 def link_label_key(label: str) -> Optional[str]:
     """参照形式のリンクの使用のラベルを、定義を引く鍵にする。ラベルにならないもの（CommonMark 0.31.2 §6.3: エスケープして
-    いない「[」「]」を含む・999 文字を超える・空白・タブ・行末だけ）は None を返し、定義を引かない。呼び出し側は、タグを
-    残した行から取り出したラベルを渡す（タグを空白にした行のラベルでは、タグだけのラベルが空白だけに見える）。空白は半角の
+    いない「[」「]」を含む・999 文字を超える・空白・タブ・行末だけ）は None を返し、定義を引かない。呼び出し側は、空白に
+    する前の行から取り出したラベルを渡す（空白にした行のラベルでは、コードやタグだけのラベルが空白だけに見える）。空白は半角の
     空白・タブ・行末だけで、全角空白（U+3000）はラベルの文字（str.strip() の既定・isspace() は使わない）。"""
     if not LINK_LABEL_CONTENT.fullmatch(label) or len(label) > LINK_LABEL_MAX_LENGTH or not label.strip(" \t\r\n"):
         return None
@@ -1635,10 +1631,11 @@ class Checker:
             # リンクに見えないようにする（「[a]`x`(b.md)」を「[a](b.md)」にしない）。コードは段落の中で行をまたぎうるので、
             # 段落（続きの行をつないだもの）ごとに探し、改行は残して行に戻す（診断の行番号を保つ。引用の段落も印を除いた本文で同じ）
             masked: List[Tuple[int, str, bool]] = []
-            # 各行の、タグを残した版（位置は masked の行と同じ）。参照のリンクの文の区切りはタグを除いた行で探し、文字はこちらから
-            # 取り出す（定義のラベルはタグの文字を含む。「[a <b>x</b>][]」を「[a <b>x</b>]: …」と照合する）。文の後のラベルの
-            # 終わりの「]」はこちらで探す（CommonMark でタグが括弧より強く結びつくのはリンクの文だけで、ラベルはタグの中の「]」でも終わる）
-            tagged: List[str] = []
+            # 各行の、コード・タグ・コメントを空白にする前の文（位置は masked の行と同じ）。参照のリンクの文の区切りは空白にした行で
+            # 探し、文字はこちらから取り出す（定義のラベルはコードとタグの文字を含む。「[a `x`][]」を「[a `x`]: …」と照合する）。
+            # 文の後のラベルの終わりの「]」はこちらで探す（CommonMark でコードとタグが括弧より強く結びつくのはリンクの文だけで、
+            # ラベルはその中の「]」でも終わる）
+            unmasked: List[str] = []
             paragraph: List[Tuple[int, str, bool]] = []
             for entry in entries + [(0, "", False)]:
                 if not entry[2] and paragraph:
@@ -1647,7 +1644,7 @@ class Checker:
                     joined = mask_code_spans(source, definitions=definitions)
                     for (number, _, continues), line in zip(paragraph, joined.split("\n")):
                         masked.append((number, line, continues))
-                    tagged.extend(mask_code_spans(source, keep_tags=True, definitions=definitions).split("\n"))
+                    unmasked.extend(source.split("\n"))
                     paragraph = []
                 paragraph.append(entry)
             entries = masked
@@ -1663,19 +1660,19 @@ class Checker:
                         if not joined:
                             break
                         pending.append(later)
-                paragraph_lines = tagged[at:at + 1 + len(pending)]
+                paragraph_lines = unmasked[at:at + 1 + len(pending)]
                 targets, openers, (line, *pending), inline = link_destinations(line, openers, pending, paragraph_lines, definitions)
-                original = tagged[at]
+                original = unmasked[at]
                 joined_original = "\n".join(paragraph_lines)  # original と続きの行（label_follows が読む。original の部分の位置は同じ）
 
                 def label_at(found: "re.Match[str]", group: int) -> str:
                     return original[found.start(group):found.end(group)]
 
                 def shortcut_target(found: "re.Match[str]") -> Optional[str]:
-                    """短縮形の参照の形（SHORTCUT_LINK の一致）のラベルで定義を引く。形はタグを空白にした行で見つけるので、タグを
-                    残した行から取り出したラベルは、タグの属性の中の「[」「]」を含みうる。エスケープしていない「[」「]」を含むもの・
+                    """短縮形の参照の形（SHORTCUT_LINK の一致）のラベルで定義を引く。形は空白にした行で見つけるので、空白に
+                    する前の行から取り出したラベルは、タグの属性やコードの中の「[」「]」を含みうる。エスケープしていない「[」「]」を含むもの・
                     999 文字を超えるもの・空白だけのものはラベルにならない（CommonMark 0.31.2 §6.3）ので引かない（エスケープした
-                    括弧とタグの文字はラベルの文字のまま。link_label_key）。"""
+                    括弧とコード・タグの文字はラベルの文字のまま。link_label_key）。"""
                     key = link_label_key(label_at(found, 1))
                     return definitions.get(key) if key is not None else None
 
@@ -1691,8 +1688,8 @@ class Checker:
                     if shortcut is not None:
                         targets.append(shortcut)
                     return adjacent.end()
-                # 成立した参照（[文][ラベル]・[文][]）の文とラベルを閉じる「]」の位置。タグを残した行で読んだラベルの「]」も、
-                # 位置は line と同じ（タグを空白にしても位置は変わらない）
+                # 成立した参照（[文][ラベル]・[文][]）の文とラベルを閉じる「]」の位置。空白にする前の行で読んだラベルの「]」も、
+                # 位置は line と同じ（空白にしても位置は変わらない）
                 consumed: Set[int] = set()
                 # 文は、エスケープしていない「]」ごとに 1 回だけ確かめ、開く「[」ごとに行を読み直さない（「[」が続く行で時間が
                 # 文字数の 2 乗にならない）。同じ「]」で閉じる「[」は、続くラベルがどれも同じで、省略形の文としてラベルになりうるのは
@@ -1714,14 +1711,14 @@ class Checker:
                     start, opened = opened, None
                     if start is None or not line.startswith("[", position):
                         continue
-                    # ラベルは文の直後の「[」から、タグを残した行で最初の「]」まで（タグを空白にした行では、タグの中の「]」が隠れる）
+                    # ラベルは文の直後の「[」から、空白にする前の行で最初の「]」まで（空白にした行では、コードとタグの中の「]」が隠れる）
                     labelled = REFERENCE_LINK_LABEL.match(original, position)
                     text_part = original[start + 1:position - 1]
                     # 定義のないラベルはリンクにならない（GFM でもそのまま文字として表示される）。その場合は直後の「[」から
                     # 続ける（[foo][bar][baz] の [bar] が未定義でも、後ろの [bar][baz] を参照として確かめる）
                     # 省略形（[文][]）は文をラベルとして引くので、引く前に文もラベルの形か確かめる（「[a [b][]」の文は
                     # エスケープしていない「[」を含むのでラベルにならない）。完全形のラベルも、999 文字を超えるもの・空白だけの
-                    # ものは引かない（どちらも link_label_key。タグを残した行から取り出したラベルで確かめる）
+                    # ものは引かない（どちらも link_label_key。空白にする前の行から取り出したラベルで確かめる）
                     label = labelled.group(1) if labelled else None
                     if label == "":
                         label = text_part
