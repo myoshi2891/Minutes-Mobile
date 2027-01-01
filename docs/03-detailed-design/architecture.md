@@ -2,7 +2,7 @@
 
 | 項目 | 内容 |
 | --- | --- |
-| 版 | 1.0（初版）。2026-12-06 に UD-10 で再確認し、共通基盤を実装中（§13.1 の 1〜7。5 の時計を進めても経過時間が変わらないことは 9 で確かめる） |
+| 版 | 1.0（初版）。2026-12-06 に UD-10 で再確認し、共通基盤を実装中（§13.1 の 1〜8。5 の時計を進めても経過時間が変わらないことは 9 で確かめる） |
 | 作成日 | 2026-11-16（技術情報の確認日 2026-11-16。Xcode・Swift の版は 2026-12-06 に再確認し、Xcode 27.2（27B52）・Swift 6.4.2 のままで §13.3 の確認と同じ SDK） |
 | 満たす要件 ID | FR-FIN-03、FR-REC-04・07、NFR-PWR-02、NFR-MNT-01〜05、SEC-NET-01・05・06、SEC-DAT-07、SEC-LOG-01〜05、SEC-PLT-04・05、SEC-INP-01・03、TST-GEN-01〜08、INV-01〜10 |
 | 関係する制約 | CON-01・04・07 |
@@ -11,7 +11,7 @@
 
 本書は、ほかの 5 文書が共通で使う土台（ターゲットの分割、共通の型、状態遷移、注入点、並行性、エラー、ログ、テストの規約）を定める。個別機能の型とアルゴリズムは関連文書にある。
 
-**本書のコード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（§13.3）。その後に変えた・足したコード片はビルドしていない（「断定しない事項」の表に挙げる）。実ファイルを作ったコード片には照合の印（`<!-- file: -->`・`<!-- excerpt: -->`）を付けてある（§2.2 の `Package.swift`、§3.1 の `Identifiers.swift`、§3.2 の `Failures.swift`、§4 の `AudioTimeline.swift`、§5.2 の `MeetingStateMachine.swift`、§11.1 の `MeetingStateMachineTests.swift`）。印のないコード片は、実ファイルがまだない。実装の作業で印を付ける（[README.md](README.md) §3）。
+**本書のコード片のうち、ビルドとテストを通したのは、実装前（2026-11-16）に一時の Package で確かめた版である**（§13.3）。その後に変えた・足したコード片はビルドしていない（「断定しない事項」の表に挙げる）。実ファイルを作ったコード片には照合の印（`<!-- file: -->`・`<!-- excerpt: -->`）を付けてある（§2.2 の `Package.swift`、§3.1 と §3.2 の `Identifiers.swift`、§3.2 の `Failures.swift`、§4 の `AudioTimeline.swift`、§5.2 の `MeetingStateMachine.swift`、§11.1 の `MeetingStateMachineTests.swift`）。印のないコード片は、実ファイルがまだない。実装の作業で印を付ける（[README.md](README.md) §3）。
 
 ---
 
@@ -215,7 +215,7 @@ MinutesMobile/
 
 パスの部品になる値は、形式を検証した型でしか作れないようにする。利用者の入力（タイトル）を受け取る入口は持たない（BD-STO-06）。
 
-<!-- file: Packages/MinutesKit/Sources/MinutesDomain/Identifiers.swift -->
+<!-- excerpt: Packages/MinutesKit/Sources/MinutesDomain/Identifiers.swift -->
 
 ```swift
 import Foundation
@@ -311,7 +311,9 @@ public struct ChunkSequence: Hashable, Comparable, Sendable, Codable {
 
 ### 3.2 世代番号と永続データの検証の失敗
 
-世代番号は `Identifiers.swift`（§3.1 の型の後ろ）に置く。§13.1 の 8 で作る（作ったら §3.1 の照合の印を `excerpt:` に変え、このコード片にも `excerpt:` の印を付ける）。
+世代番号は `Identifiers.swift`（§3.1 の型の後ろ）に置く。§13.1 の 8 で作った。このファイルのコード片は §3.1 と本節に分かれ、どちらも照合の印が `excerpt:` なので、`--update-snippets` では書き直されない（実ファイルを変えたら手で合わせる）。
+
+<!-- excerpt: Packages/MinutesKit/Sources/MinutesDomain/Identifiers.swift -->
 
 ```swift
 /// 非同期の応答を要求と対応付ける世代番号（TST-GEN-05）。進めるたびに古い応答は捨てられる
@@ -1567,7 +1569,7 @@ struct MeetingStateMachineTests {
 | SEC-LOG-04 | エラー / SEC-LOG-04 エラーの値は文字列・パス・日時を持たない | MinutesDomainTests | 未実装 |
 | NFR-UX-04 | エラー / NFR-UX-04 すべての分類が問題の種類に写る | MinutesDomainTests | 未実装 |
 | TST-GEN-01 | 差し替え / TST-GEN-01 手動の時計は進めた分だけ進む | MinutesDomainTests | 未実装 |
-| TST-GEN-05 | 共通の型 / TST-GEN-05 世代を進めると前の世代と一致しない | MinutesDomainTests | 未実装 |
+| NFR-MNT-02、NFR-REL-03、TST-GEN-05 | 共通の型（TST-GEN-05） / TST-GEN-05 世代を進めると前の世代と一致しない（NFR-MNT-02・NFR-REL-03）、TST-GEN-05 進めた世代は返り値と保持している値の両方に出る（NFR-MNT-02・NFR-REL-03） | MinutesDomainTests（`GenerationTests`） | 一部通過（2027-01-01。Mac の `swift test` とシミュレータ。世代番号の型の部分。古い応答を捨てることは、世代や識別子を使う側の対応表（[recording.md](recording.md) §12・[transcription.md](transcription.md) §12・[ui.md](ui.md) §12・[export.md](export.md) §11）のテストで確かめる） |
 | FR-STT-05、TST-GEN-05 | 会議の状態遷移（FR-FIN-03） / TST-GEN-05 元の版が現在の版と合わない文字起こしの開始（遅れて届いた重複）は拒否され、合う開始は受け付ける（FR-STT-05） | MinutesDomainTests（`MeetingStateMachineTests`） | 通過（2026-12-23。Mac の `swift test` とシミュレータ） |
 | TST-GEN-07 | 差し替え / TST-GEN-07 連番の ID は同じ順序で同じ値を返す | MinutesDomainTests | 未実装 |
 | TST-GEN-02 | 各結合テストが `TemporaryDirectory` を使う（[storage.md](storage.md) §12） | MinutesStorageTests | 未実装 |
@@ -1579,7 +1581,7 @@ struct MeetingStateMachineTests {
 | TST-CI-08 | 起動の引数 / TST-CI-08 Release では引数があっても本番の構成になる | MinutesApplicationTests | 未実装 |
 | SEC-LOG-01 | 規則 `no_print_logging`・`no_direct_logger`（[dev-environment.md](dev-environment.md) §6） | 静的解析 | 通過 |
 | SEC-NET-05・06、SEC-PLT-04・05、SEC-DAT-07 | 設定の検査・依存の検査・規則 `no_webkit`・`no_direct_user_defaults`（[dev-environment.md](dev-environment.md) §6・§8・§9） | 静的解析 | 通過（自己試験） |
-| NFR-MNT-01 | `Package.swift` の言語モード（`swiftLanguageModes: [.v6]`）と警告の設定（`.treatAllWarnings(as: .error)`。§2.2）でのビルドとテスト。専用のテストはなく、`check.sh` の手順 6（アプリのビルドが Package を含む）と手順 7（Package のテスト 25 件。`MinutesDomainTests`。Mac とシミュレータ）で確かめる | ビルド | 通過（2026-12-23。手順 6・7。[dev-environment.md](dev-environment.md) §4.1 の手順 7 の行と同じ実行） |
+| NFR-MNT-01 | `Package.swift` の言語モード（`swiftLanguageModes: [.v6]`）と警告の設定（`.treatAllWarnings(as: .error)`。§2.2）でのビルドとテスト。専用のテストはなく、`check.sh` の手順 6（アプリのビルドが Package を含む）と手順 7（Package のテスト 27 件。`MinutesDomainTests`。Mac とシミュレータ）で確かめる | ビルド | 通過（2027-01-01。手順 6・7。[dev-environment.md](dev-environment.md) §4.1 の手順 7 の行と同じ実行） |
 
 ---
 
