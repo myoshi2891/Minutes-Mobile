@@ -83,3 +83,17 @@ public struct ChunkSequence: Hashable, Comparable, Sendable, Codable {
         return String(repeating: "0", count: 6 - digits.count) + digits
     }
 }
+
+/// 非同期の応答を要求と対応付ける世代番号（TST-GEN-05）。進めるたびに古い応答は捨てられる
+public struct Generation: Hashable, Sendable {
+    public private(set) var value: UInt64
+
+    public init() {
+        value = 0
+    }
+
+    public mutating func advance() -> Generation {
+        value += 1
+        return self
+    }
+}

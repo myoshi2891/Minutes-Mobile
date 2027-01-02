@@ -395,6 +395,8 @@ if [ -d "$DEST" ]; then
       retried=""
     elif [ ! -e "$LOCK" ] && [ ! -L "$LOCK" ] && [ -z "$retried" ]; then
       retried=1  # 失敗の直後に先の実行がロックを解放した場合に備え、待たずに 1 回だけ作り直す
+    elif [ -d "$LOCK" ] && [ ! -L "$LOCK" ]; then
+      retried=""  # 上の 2 つの判定の間に別の導入がロックを作った。競合として取り直す（残っていれば、次の回で上の分岐が上限つきで待つ）
     else
       fail "ロック（${LOCK}）を作れない: ${lock_error}"
     fi
@@ -1280,18 +1282,23 @@ copy_tools() {
   local source=$1 copy=$2 waited=0 retried=0 entry
   [ -d "$source" ] || fail "開発ツールが導入されていない（${source}）。scripts/setup-tools.sh を実行してから実行し直す"
   until take_lock "$source/.install.lock" TOOLS_LOCK; do
-    # 作れなかった直後にロックが外れた場合は、待たずに 1 回だけ取り直す。取り直しても作れずロックもなければ止める
-    if [ ! -d "$source/.install.lock" ] && [ "$retried" -eq 0 ]; then
+    # ロックのディレクトリがあるときだけ待つ。作れなかった直後にロックが外れた場合は、待たずに 1 回だけ取り直す。
+    # 取り直しても作れずロックもない場合や、ディレクトリ以外のものがある場合は止める
+    if [ -d "$source/.install.lock" ] && [ ! -L "$source/.install.lock" ]; then
+      if [ "$waited" -ge 600 ]; then
+        fail "開発ツールの導入のロック（${source}/.install.lock）を取れない。導入の実行中でなければ削除してから実行し直す"
+      fi
+      if [ "$waited" -eq 0 ]; then echo "待機: 開発ツールの導入・照合が実行中。終わるのを待つ" >&2; fi
+      sleep 1
+      waited=$((waited + 1))
+      retried=0
+    elif [ ! -e "$source/.install.lock" ] && [ ! -L "$source/.install.lock" ] && [ "$retried" -eq 0 ]; then
       retried=1
-      continue
-    fi
-    if [ -d "$source/.install.lock" ]; then retried=0; fi
-    if [ ! -d "$source/.install.lock" ] || [ "$waited" -ge 600 ]; then
+    elif [ -d "$source/.install.lock" ] && [ ! -L "$source/.install.lock" ]; then
+      retried=0  # 上の 2 つの判定の間に別の導入がロックを作った。競合として取り直す（残っていれば、次の回で上の分岐が上限つきで待つ）
+    else
       fail "開発ツールの導入のロック（${source}/.install.lock）を取れない。導入の実行中でなければ削除してから実行し直す"
     fi
-    if [ "$waited" -eq 0 ]; then echo "待機: 開発ツールの導入・照合が実行中。終わるのを待つ" >&2; fi
-    sleep 1
-    waited=$((waited + 1))
   done
   # 写した bin のリンクが写しの中を指すのは、リンクが相対パスの場合だけ（.githooks/pre-push と同じ）。絶対パスのリンクは
   # 写しても元の導入を指すので、写す前に理由を示して止める（リンクは書き換えない）

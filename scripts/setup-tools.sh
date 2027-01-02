@@ -373,6 +373,8 @@ if [ -d "$DEST" ]; then
       retried=""
     elif [ ! -e "$LOCK" ] && [ ! -L "$LOCK" ] && [ -z "$retried" ]; then
       retried=1  # 失敗の直後に先の実行がロックを解放した場合に備え、待たずに 1 回だけ作り直す
+    elif [ -d "$LOCK" ] && [ ! -L "$LOCK" ]; then
+      retried=""  # 上の 2 つの判定の間に別の導入がロックを作った。競合として取り直す（残っていれば、次の回で上の分岐が上限つきで待つ）
     else
       fail "ロック（${LOCK}）を作れない: ${lock_error}"
     fi

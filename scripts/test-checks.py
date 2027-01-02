@@ -4411,6 +4411,77 @@ def write_lock_shim(shims: Path, suffix: str, held: bool) -> None:
     (shims / "mkdir").chmod(0o755)
 
 
+def write_lock_race(path: Path) -> None:
+    """BASH_ENV で読み込ませ、導入のロックの 2 つの判定の間に状態を変える（[ は組み込みなので、PATH の代わりでは間に入れない）。
+
+    「ディレクトリか」の最初の判定の直前に先の導入のロックを外し、「何もないか」の最初の判定の直前に MINUTES_TEST_KIND の
+    種類（directory・file・link）のものを同じ場所に作る。
+    """
+    path.write_text(
+        'race_step=0\nrace() {\n  case "$race_step:$1" in\n'
+        '    0:"[ -d "*LOCK*|0:"[ -d "*.install.lock*) race_step=1; /bin/rmdir "$MINUTES_TEST_LOCK" ;;\n'
+        '    1:"[ ! -e "*LOCK*|1:"[ ! -e "*.install.lock*) race_step=2; touch "$MINUTES_TEST_REACHED"\n'
+        '      case "$MINUTES_TEST_KIND" in\n'
+        '        directory) /bin/mkdir "$MINUTES_TEST_LOCK" ;;\n        file) : > "$MINUTES_TEST_LOCK" ;;\n'
+        '        link) ln -s "$MINUTES_TEST_TARGET" "$MINUTES_TEST_LOCK" ;;\n      esac ;;\n  esac\n}\n'
+        "set -T\ntrap 'race \"$BASH_COMMAND\"' DEBUG\n", encoding="utf-8")
+
+
+def lock_reappeared_case() -> None:
+    """導入のロックが外れた直後に別の導入がロックを作ったら、pre-push・copy_tools・setup-tools.sh が競合として待つこと。
+    ディレクトリ以外のもの（ファイル・ディレクトリへのリンク）ができた場合は、待たずに止まり、それを消さないこと。"""
+    global count
+    for target in ("pre-push", "copy_tools", "setup-tools.sh"):
+        for kind in ("directory", "file", "link"):
+            count += 1
+            with tempfile.TemporaryDirectory() as directory:
+                base = Path(directory)
+                repository, shims, reached, race = base / "repository", base / "shims", base / "reached", base / "race.sh"
+                tools, versions = repository / ".tools", base / "versions"
+                lock = tools / ".install.lock"
+                env = isolated_git_env()
+                env.pop("MINUTES_CHECK_ISOLATED", None)
+                shims.mkdir()
+                (base / "target").mkdir()
+                (repository / "scripts").mkdir(parents=True)
+                (tools / "bin").mkdir(parents=True)
+                standard_input = ""
+                if target == "pre-push":
+                    copy_location_script(repository)
+                    (repository / "scripts" / "check.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                    (repository / "scripts" / "check.sh").chmod(0o755)
+                    (repository / ".gitignore").write_text("/.tools\n", encoding="utf-8")
+                    head = commit_all(repository, env)
+                    hook = base / "pre-push"
+                    hook.write_text((ROOT / ".githooks" / "pre-push").read_text(encoding="utf-8"), encoding="utf-8")
+                    command = ["/bin/bash", str(hook)]
+                    standard_input = f"refs/heads/main {head} refs/heads/main {'0' * 40}\n"
+                elif target == "copy_tools":
+                    command = ["/bin/bash", "-c", copy_tools_script(), "copy-tools", str(tools), str(base / "dest")]
+                else:
+                    versions.write_text(f"gh 9.9.9 any cli/cli v9.9.9 gh.zip gh {'0' * 64}\n", encoding="utf-8")
+                    command = [str(SCRIPTS / "setup-tools.sh"), "--verify", "--versions", str(versions), "--dest", str(tools), "--require", "gh"]
+                lock.mkdir()
+                write_lock_race(race)
+                # sleep の代わり: 待機の分岐に入ったら、別の導入が終わったものとしてロックを外す（実時間を待たない）
+                (shims / "sleep").write_text('#!/bin/sh\nexec /bin/rmdir "$MINUTES_TEST_LOCK"\n', encoding="utf-8")
+                (shims / "sleep").chmod(0o755)
+                result = subprocess.run(command, cwd=repository, input=standard_input, capture_output=True, text=True, timeout=60,
+                                        env=dict(env, PATH=f"{shims}:{env['PATH']}", BASH_ENV=str(race), MINUTES_TEST_KIND=kind,
+                                                 MINUTES_TEST_LOCK=str(lock), MINUTES_TEST_REACHED=str(reached),
+                                                 MINUTES_TEST_TARGET=str(base / "target"), MINUTES_PRE_PUSH_DIR=str(base / "base")))
+                waited = "待機: " in result.stderr
+                refused = f"ロック（{lock}）" in result.stderr or f"ロック（{lock.parent.resolve() / lock.name}）" in result.stderr
+                if kind == "directory":
+                    # setup-tools.sh は、ロックを取った後の照合で、導入していない gh を見つけて失敗する
+                    good = waited and not refused and not lock.exists() and result.returncode == (1 if target == "setup-tools.sh" else 0)
+                else:
+                    good = not waited and refused and result.returncode == 1 and (lock.is_file() if kind == "file" else lock.is_symlink())
+                if not good or not reached.exists():
+                    failures.append(f"{target}: 2 つの判定の間にできた導入のロック（{kind}）の扱いが違う（終了コード {result.returncode}・"
+                                    f"待った {waited}・再現した {reached.exists()}）\n{result.stderr.strip()}")
+
+
 def snapshot_tools_case() -> None:
     """snapshot_tools が、導入のロックが外れるまで待ってから写し、ロックを写さず、写した後に元のロックを外すこと。"""
     global count
@@ -5698,6 +5769,7 @@ def test_versions() -> None:
     retired_backup_case()
     publish_interrupted_case()
     install_lock_case()
+    lock_reappeared_case()
     linked_bin_case()
     staged_dash_case()
     step4_tracked_case()
@@ -8593,9 +8665,105 @@ def run_docs_cases() -> None:
         ("空白とタブだけのリンク先の内側のリンクの外側", "[外 [内]( \t)](missing.md)", ""),
         ("行末だけのリンク先の内側のリンクの外側", "[外 [内](\n)](missing.md)", ""),
         ("全角空白で終わるリンク先", "[例](missing.md　)", "missing.md　"),
+        # 「[文]」の直後の「[ラベル]」が定義のある参照として成立すれば（省略形の「[]」も）、ラベルの直後の「(…)」はリンク先ではなく文字
+        # （CommonMark 0.31.2 §6.3。インラインのリンク・完全形・省略形・短縮形の順に決まる）。参照が成立しなければ（定義がない・
+        # 文を開く「[」がエスケープしてある・文の中にリンクがある）、「[ラベル](…)」はインラインのリンクとして確かめる
+        ("完全形の参照の後の括弧", "[例][c](missing　file.md)\n\n[c]: ../README.md", ""),
+        ("省略形の参照の後の括弧", "[c][](missing.md)\n\n[c]: ../README.md", ""),
+        ("続く 2 つの完全形の参照の後の括弧", "[例][c][例][c](missing.md)\n\n[c]: ../README.md", ""),
+        ("画像の参照の後の括弧", "![例][c](missing.md)\n\n[c]: ../README.md", ""),
+        ("次の行に続くラベルの参照の後の括弧", "[例][c\nd](missing.md)\n\n[c d]: ../README.md", ""),
+        ("次の行に続くラベルの参照を含む画像", "![外 [例][c\nd]](missing.md)\n\n[c d]: ../README.md", "missing.md"),
+        ("参照のラベルと同じ文の単独のリンク", "[c](missing　file.md)\n\n[c]: ../README.md", "missing　file.md"),
+        ("定義のないラベルの後の括弧", "[例][x](missing.md)", "missing.md"),
+        ("エスケープした「[」の後のリンク", "\\[例][c](missing.md)\n\n[c]: ../README.md", "missing.md"),
+        ("参照の直後のリンク", "[例][c][c](missing.md)\n\n[c]: ../README.md", "missing.md"),
+        ("ラベルにならない「[ ]」の後の括弧", "[例][ ](missing.md)\n\n[c]: ../README.md", "missing.md"),
+        # リンクの中にリンクは入らないので、文の中で参照（完全形・省略形・短縮形）が成立すれば外側の文は参照にならず、
+        # 続く「[ラベル](…)」はインラインのリンクのまま。画像の参照は外側を無効にしない
+        ("文の中にリンクがある参照の形の後のリンク", "[外 [内](../README.md)][c](missing.md)\n\n[c]: ../README.md", "missing.md"),
+        ("文の中に完全形の参照がある参照の形の後のリンク", "[外 [内][c]][c](missing.md)\n\n[c]: ../README.md", "missing.md"),
+        ("文の中に省略形の参照がある参照の形の後のリンク", "[外 [c][]][c](missing.md)\n\n[c]: ../README.md", "missing.md"),
+        ("文の中に短縮形の参照がある参照の形の後のリンク", "[外 [c]][c](missing.md)\n\n[c]: ../README.md", "missing.md"),
+        ("文の中に画像の参照がある参照の後の括弧", "[外 ![内][c]][c](missing.md)\n\n[c]: ../README.md", ""),
+        # 文の中に「[」「]」がある参照・前の行から続く文の参照も、直後に別の「[ラベル]」が続いても確かめる（続くラベルのために
+        # 短縮形から除かれて、切れたリンク先を見逃さない）。文の中にリンクがあれば外側は参照にならず、[x] を使わない
+        ("文の中に「[」がある参照の直後の短縮形", "[外 [内] 文][x][c]\n\n[x]: missing.md\n[c]: ../README.md", "missing.md"),
+        ("前の行から続く文の参照の直後の短縮形", "[外\n文][x][c]\n\n[x]: missing.md\n[c]: ../README.md", "missing.md"),
+        ("画像を含む文の参照の直後の短縮形", "[![図](../README.md)][x][c]\n\n[x]: missing.md\n[c]: ../README.md", "missing.md"),
+        ("文の中に「[」がある参照の、次の行に続くラベル", "[外 [内] 文][x\ny][c]\n\n[x y]: missing.md\n[c]: ../README.md", "missing.md"),
+        ("次の行に続くラベルの参照", "[例][x\ny]\n\n[x y]: missing.md", "missing.md"),
+        ("文の中に「[」がある参照の直後の切れた短縮形", "[外 [内] 文][c][x]\n\n[x]: missing.md\n[c]: ../README.md", "missing.md"),
+        ("文の中に「[」がある参照の直後のリンクの文", "[外 [内] 文][c][x](../README.md)\n\n[x]: missing.md\n[c]: ../README.md", ""),
+        ("文の中に短縮形の参照がある参照の形の直後の短縮形", "[外 [c] 文][x][c]\n\n[x]: missing.md\n[c]: ../README.md", ""),
+        ("文の中に「[」があり、どのリンク先もある参照と短縮形", "[外 [内] 文][c][d]\n\n[c]: ../README.md\n[d]: ../README.md", ""),
+        # 文が行をまたぐ短縮形・省略形も参照として成立し、外側の「[」をリンクの始まりにしない（外側の後の「(…)」は文字、「[x]」は
+        # 短縮形の参照）。定義がない・画像・途中に「[」がある文は外側を無効にしない（括弧の前後をつないだ [c d] のラベルにしない）
+        ("行をまたぐ短縮形の参照の外側", "[[c\nd]](missing.md)\n\n[c d]: ../README.md", ""),
+        ("行をまたぐ省略形の参照の外側", "[[c\nd][]](missing.md)\n\n[c d]: ../README.md", ""),
+        ("3 行にまたがる短縮形の参照の外側", "[外 [c\nd\ne]](missing.md)\n\n[c d e]: ../README.md", ""),
+        ("コードを含む行をまたぐ短縮形の参照の外側", "[[c `x`\nd]](missing.md)\n\n[c `x` d]: ../README.md", ""),
+        ("定義のない行をまたぐ短縮形の外側", "[[c\nd]](missing.md)", "missing.md"),
+        ("定義のない行をまたぐ省略形の外側", "[[c\nd][]](missing.md)", "missing.md"),
+        ("行をまたぐ画像の短縮形の参照の外側", "[![c\nd]](missing.md)\n\n[c d]: ../README.md", "missing.md"),
+        ("行をまたぐ文の途中に「[」がある形の外側", "[[c\n[b] d\ne]](missing.md)\n\n[c d e]: ../README.md\n[c e]: ../README.md", "missing.md"),
+        ("行をまたぐ文の途中で開いた「[」が次の行で閉じる形の外側", "[[c [b\n] d]](missing.md)\n\n[d]: ../README.md\n[c d]: ../README.md", "missing.md"),
+        ("行をまたぐ短縮形の参照の外側の後の短縮形", "[外 [c\nd]][x][e]\n\n[x]: missing.md\n[c d]: ../README.md\n[e]: ../README.md", ""),
+        ("行をまたぐ短縮形の参照の外側の後の最後の短縮形", "[外 [c\nd]][x]\n\n[x]: missing.md\n[c d]: ../README.md", "missing.md"),
+        # 短縮形の参照から除くのは、直後が「[]」かラベルになる「[…]」のものだけ（ラベルの定義の有無によらない）。ラベルにならない
+        # もの（空白だけ・エスケープしていない「[」を含む・閉じない・1000 文字以上）が続けば、短縮形の参照のまま。成立した参照の
+        # 閉じる「]」の直後と、エスケープした「[」の後の扱いは変えない
+        ("エスケープした「[」の後の、空白だけのラベルの形が続く短縮形の参照", "\\[例][a][ ]\n\n[a]: missing.md", "missing.md"),
+        ("空白だけのラベルの形が続く短縮形の参照", "[a][ ]\n\n[a]: missing.md", "missing.md"),
+        ("「[」を含むラベルの形が続く短縮形の参照", "[a][x[y]]\n\n[a]: missing.md", "missing.md"),
+        ("閉じない「[」が続く短縮形の参照", "[a][ y\n\n[a]: missing.md", "missing.md"),
+        ("1000 文字のラベルの形が続く短縮形の参照", f"[a][{'b' * 1000}]\n\n[a]: missing.md", "missing.md"),
+        ("参照の直後の、空白だけのラベルの形が続く短縮形の参照", "[例][c][a][ ]\n\n[c]: ../README.md\n[a]: missing.md", "missing.md"),
+        ("定義のないラベルが続く短縮形の参照の形", "[a][x]\n\n[a]: missing.md", ""),
+        ("タグだけのラベルが続く短縮形の参照の形", "[a][<b>]\n\n[a]: missing.md", ""),
+        ("次の行で閉じるラベルが続く短縮形の参照の形", "[a][x\ny]\n\n[a]: missing.md", ""),
+        ("エスケープした行末を含むラベルが続く短縮形の参照の形", "[a][x\\\ny]\n\n[a]: missing.md", ""),
+        ("定義のある参照の文と同じラベルの定義", "[a][c]\n\n[a]: missing.md\n[c]: ../README.md", ""),
+        ("成立した参照のラベルの後の、空白だけのラベルの形", "[例][c][ ]\n\n[c]: ../README.md\n[ ]: missing.md", ""),
         # 成立しない外側のリンクのタイトルの逆引用符はコードを開く（コードの中のリンクの形は確かめない）。
         # 成立するリンクのタイトルの逆引用符はコードを開かない（上の「タイトルの中の逆引用符の後のリンク」）
         ("成立しない外側のリンクのタイトルの逆引用符", '[外 [内](../README.md)](../README.md "題 `") [後](missing.md) 続き `', ""),
+        # 定義のある参照（完全形・省略形）の後の「(…)」と、参照を囲む外側の文の後の「(…)」は文字なので、中の逆引用符は
+        # コードを開く（コードの中のリンクの形は確かめない）。定義がなければ「[ラベル](…)」のリンクのまま、画像の参照は外側の
+        # リンクを無効にしないので、どちらもタイトルの逆引用符はコードを開かない。参照のラベルの中の逆引用符もコードを開かない
+        ("完全形の参照の後の括弧の逆引用符", '[例][c](../README.md "`") [後](missing.md) `\n\n[c]: ../README.md', ""),
+        ("省略形の参照の後の括弧の逆引用符", '[c][](../README.md "`") [後](missing.md) `\n\n[c]: ../README.md', ""),
+        ("短縮形の参照を囲む文の後の括弧の逆引用符", '[外 [c]](../README.md "`") [後](missing.md) `\n\n[c]: ../README.md', ""),
+        ("完全形の参照を囲む文の後の括弧の逆引用符", '[外 [内][c]](../README.md "`") [後](missing.md) `\n\n[c]: ../README.md', ""),
+        ("次の行に続く短縮形の参照を囲む文の後の括弧の逆引用符",
+         '[外 [c\nd]](../README.md "`") [後](missing.md) `\n\n[c d]: ../README.md', ""),
+        ("タグを含むラベルの参照の後の括弧の逆引用符",
+         '[例][c <b>d</b>](../README.md "`") [後](missing.md) `\n\n[c <b>d</b>]: ../README.md', ""),
+        ("定義のない参照の形の後のリンクのタイトルの逆引用符", '[例][x](../README.md "`") [後](missing.md) `', "missing.md"),
+        ("定義のない短縮形を囲むリンクのタイトルの逆引用符", '[外 [x]](../README.md "`") [後](missing.md) `', "missing.md"),
+        ("画像の参照を囲むリンクのタイトルの逆引用符",
+         '[外 ![内][c]](../README.md "`") [後](missing.md) `\n\n[c]: ../README.md', "missing.md"),
+        ("参照のラベルの中の逆引用符の後のリンク", '[例][c`d] [後](missing.md) `\n\n[c`d]: ../README.md', "missing.md"),
+        # コメントの文字も参照のラベルの一部で、除いたラベルの定義には当たらない（外側のリンクを無効にしない）。コメントを含む
+        # 同じラベルの定義には当たり、コメントの前後の文字をつなげてリンクにしない
+        ("コメントを含むラベルの形を囲むリンク", "[外 [a<!--x-->]](missing.md)\n\n[a]: ../README.md", "missing.md"),
+        ("コメントを含む完全形のラベルの形を囲むリンク", "[外 [内][a<!--x-->]](missing.md)\n\n[a]: ../README.md", "missing.md"),
+        ("コメントを除くと別の定義に当たる短縮形の参照の形", "[a<!--x-->]\n\n[a]: missing.md", ""),
+        ("コメントを含む同じラベルの定義の参照を囲む文の後の括弧", "[外 [a<!--x-->]](missing.md)\n\n[a<!--x-->]: ../README.md", ""),
+        ("コメントを含む同じラベルの定義の参照", "[a<!--x-->]\n\n[a<!--x-->]: missing.md", "missing.md"),
+        ("文とリンク先の間のコメント", "[例]<!--x-->(missing.md)", ""),
+        # インラインのコードの文字も参照のラベルの一部（ラベルはコードを空白にする前の文で照合する）。コードだけが違うラベル・
+        # コードを除いたラベルの定義には当たらない。コードだけのラベルも空白だけのラベルではないので、前の [a] を短縮形にしない
+        ("コードを含むラベルの参照を囲む文の後の括弧", "[外 [a `x`]](missing.md)\n\n[a `x`]: ../README.md", ""),
+        ("コードを含むラベルの形を囲むリンク", "[外 [a `x`]](missing.md)\n\n[a]: ../README.md", "missing.md"),
+        ("コードを含むラベルの完全形の参照", "[例][a `x`]\n\n[a `x`]: missing.md", "missing.md"),
+        ("コードだけの定義のないラベルが続く短縮形の参照の形", "[a][`x`]\n\n[a]: missing.md", ""),
+        ("コードを含むラベルの短縮形の参照", "[a `x`]\n\n[a `x`]: missing.md", "missing.md"),
+        ("コードを含む文の省略形の参照", "[a `x`][]\n\n[a `x`]: missing.md", "missing.md"),
+        ("参照の直後のコードだけのラベルの短縮形の参照", "[例][c][`x`]\n\n[c]: ../README.md\n[`x`]: missing.md", "missing.md"),
+        ("コードだけが違うラベルの短縮形の参照の形", "[a `y`]\n\n[a `x`]: missing.md\n[a]: missing.md", ""),
+        # リンク先の後ろのコードはタイトルではないので、インラインのリンクは成立しない（空白にした文だけで決めない）
+        ("リンク先の後ろのコードで成立しないリンク", "[例](missing.md `x`)", ""),
         # 閉じない逆引用符は直前の「!」と「[」を隔てる（「!``[外」は画像でなく、内側のリンクで無効になる外側のリンク）
         ("閉じない逆引用符の後の外側のリンクのタイトルの逆引用符",
          '!``[外 [内](../README.md)](../README.md "題 `") [後](missing.md) 続き `', ""),
@@ -8689,6 +8857,16 @@ def run_docs_cases() -> None:
         ("参照の直後の短縮形", "[例][c][a]\n\n[c]: ../README.md"),
         ("エスケープした「[」の後の短縮形", "\\[例][a]"),
         ("参照の直後の成立しないリンク先の前の短縮形", "[例][c][a](x y)\n\n[c]: ../README.md"),
+        ("参照の後の括弧", "[例][a](../README.md)"),
+        ("文の中に「[」がある参照", "[外 [内] 文][a]"),
+        ("文の中に「[」がある参照の直後の短縮形の前", "[外 [内] 文][a][c]\n\n[c]: ../README.md"),
+        ("次の行に続くラベルの参照", "[例][a\n]"),
+        ("文が行をまたぐ短縮形の参照", "[\na]"),
+        ("文が行をまたぐ省略形の参照", "[a\n][]"),
+        ("文が行をまたぐ短縮形の参照の外側の後の括弧", "[外 [\na]](../README.md)"),
+        ("省略形の参照", "[a][]"),
+        ("空白だけのラベルの形が続く短縮形", "[a][ ]"),
+        ("参照の直後の、空白だけのラベルの形が続く短縮形", "[例][c][a][ ]\n\n[c]: ../README.md"),
     ):
         directory = docs_case(f"参照のリンクの診断の数の準備: {label}", 1, "missing.md", basic,
                               "[要件](../01-requirements/requirements.md)",
