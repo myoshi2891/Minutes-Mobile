@@ -457,6 +457,8 @@ until take_lock "$tools_source/.install.lock" tools_lock; do
     retried=0
   elif [ ! -e "$tools_source/.install.lock" ] && [ ! -L "$tools_source/.install.lock" ] && [ "$retried" -eq 0 ]; then
     retried=1
+  elif [ -d "$tools_source/.install.lock" ] && [ ! -L "$tools_source/.install.lock" ]; then
+    retried=0  # 上の 2 つの判定の間に別の導入がロックを作った。競合として取り直す（残っていれば、次の回で上の分岐が上限つきで待つ）
   else
     echo "NG: 開発ツールの導入のロック（${tools_source}/.install.lock）を取れない。導入の実行中でなければ削除してから push し直す" >&2
     exit 1
