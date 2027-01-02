@@ -662,17 +662,22 @@ def paired_fence(lines: List[str], opened_fences: Dict[int, Tuple[Fence, str]], 
 
 
 class Opener:
-    """開いたままの「[」。画像の「![」か、リンクの始まりになりうるか（中にリンクがあれば、なりえない）を持つ。"""
+    """開いたままの「[」。画像の「![」か、リンクの始まりになりうるか（中にリンクがあれば、なりえない）を持つ。
 
-    def __init__(self, image: bool) -> None:
+    label と start は、文をラベルとして引く参照（短縮形・省略形）のための、文の読みかけ（link_destinations が使う）。label は前の行
+    までの文（空白にする前の文字。中に「[」があればラベルにならないので None）、start は今の行の中での文の続きの始まり。"""
+
+    def __init__(self, image: bool, start: int = 0) -> None:
         self.image = image
         self.active = True
+        self.label: Optional[str] = ""
+        self.start = start
 
 
 class Reference(NamedTuple):
-    """成立した完全形（[文][ラベル]）・省略形（[文][]）の参照。位置は、行と続きの行を改行でつないだ文の中の位置。"""
+    """成立した完全形（[文][ラベル]）・省略形（[文][]）の参照と、文が行をまたぐ短縮形（[文]）の参照。位置は、行と続きの行を改行でつないだ文の中の位置。"""
     closed: int  # 文を閉じる「]」の位置
-    end: int  # ラベルの「]」の直後（続きの行の中になりうる）
+    end: int  # ラベルの「]」の直後（続きの行の中になりうる）。短縮形は文を閉じる「]」の直後
     destination: str
 
 
@@ -744,16 +749,17 @@ def label_follows(text: str, position: int) -> bool:
     return found is not None and (not found.group(1) or link_label_key(found.group(1)) is not None)
 
 
-def reference_end(text: str, start: Optional[int], position: int, definitions: Mapping[str, str]) -> Optional[int]:
+def reference_end(text: str, label: Optional[str], position: int, definitions: Mapping[str, str]) -> Optional[int]:
     """リンクの文を閉じる「]」の直後（position）で、定義のある参照が成立すれば参照の終わりの位置を、成立しなければ None を返す。
 
-    完全形（[文][ラベル]）・省略形（[文][]）はラベルの「]」の直後、短縮形（[文]）は position を返す。start は文の始まり（文の中に
-    ほかの「[」「]」がある・文が前の行から続く場合は None で、文をラベルとして引かない）。text は label_follows と同じ文。"""
+    完全形（[文][ラベル]）・省略形（[文][]）はラベルの「]」の直後、短縮形（[文]）は position を返す。label は文の文字（空白にする前の
+    もの。前の行から続く文は、前の行の分も改行でつないで含む。文の中にほかの「[」「]」があれば None で、文をラベルとして
+    引かない）。text は label_follows と同じ文。"""
     labelled = REFERENCE_LINK_LABEL.match(text, position)
     key = link_label_key(labelled.group(1)) if labelled is not None else None
     if labelled is not None and key is not None:
         return labelled.end() if key in definitions else None
-    own = link_label_key(text[start:position - 1]) if start is not None and not text.startswith("^", start) else None
+    own = link_label_key(label) if label is not None and not label.startswith("^") else None
     if own is None or own not in definitions:
         return None
     return labelled.end() if labelled is not None and not labelled.group(1) else position
@@ -783,7 +789,7 @@ def mask_code_spans(text: str, definitions: Optional[Mapping[str, str]] = None) 
     out: List[str] = []
     position = 0
     openers: List[Opener] = []  # 閉じていない「[」（リンクの文を閉じる「]」の判定に使う）
-    innermost: Optional[int] = None  # 最後に開いた「[」の直後（その後に「]」があれば None。link_destinations と同じ）
+    innermost: Optional[int] = None  # 最後に開いた「[」の直後（その後に「]」があれば None）
     previous = ""  # 直前に読んだ文字（画像の「![」の判定に使う）
     while position < len(text):
         char = text[position]
@@ -833,7 +839,8 @@ def mask_code_spans(text: str, definitions: Optional[Mapping[str, str]] = None) 
             end: Optional[int] = None  # 成立したリンク・参照の終わり
             if opener.active:
                 tail = inline_link_tail(text, position + 1)
-                end = tail[1] + 1 if tail is not None else reference_end(text, start, position + 1, definitions or {})
+                label = text[start:position] if start is not None else None
+                end = tail[1] + 1 if tail is not None else reference_end(text, label, position + 1, definitions or {})
             if end is not None:
                 out.append(text[position:end])
                 position = end
@@ -857,13 +864,14 @@ def link_destinations(line: str, openers: Optional[List[Opener]] = None,
                       ) -> Tuple[List[str], List[Opener], List[str], Set[int], List[Reference]]:
     """行の中のインラインのリンクのリンク先と、行末で開いたままの「[」と、リンク先とタイトルの中を空白にした行（following を含む）と、
     成立したリンクの文を閉じる「]」の位置（空白にした行からは、「(」が成立したリンク先の始まりかを読み直せない）と、成立した完全形・
-    省略形の参照（行の順）を返す。
+    省略形の参照と文が行をまたぐ短縮形の参照（行の順）を返す。
 
     following は同じ段落の続きの行。この行で始まったリンクのタイトルと閉じる「)」は続きの行にも書ける（GFM と同じ）。
     続きの行で始まるリンクは読まない（呼び出し側が、空白にした続きの行をこの後に渡す）。
 
-    短縮形の参照は返した行から探す（リンク先・タイトルの中の「[ラベル]」は参照にならない。「(」「)」と位置は変えない）。完全形・省略形は、
-    文の中の「[」「]」の対と、前の行から続く文を数えるここでしか決まらないので、呼び出し側は返した参照を使い、行から探し直さない。
+    1 行の中の短縮形の参照は返した行から探す（リンク先・タイトルの中の「[ラベル]」は参照にならない。「(」「)」と位置は変えない）。
+    完全形・省略形と、文が行をまたぐ短縮形は、文の中の「[」「]」の対と、前の行から続く文を数えるここでしか決まらないので、呼び出し側は
+    返した参照を使い、行から探し直さない。
 
     リンクの文を閉じる「]」（エスケープされておらず、対になるエスケープされていない「[」がある）の直後の「(」だけをリンク先の
     始まりとする（「\\[例](missing.md)」はリンクにならない）。リンクの文は同じ段落の中で行をまたげるので、前の行から
@@ -888,17 +896,16 @@ def link_destinations(line: str, openers: Optional[List[Opener]] = None,
     rest = text
     position = 0
     previous = ""  # 直前に読んだ文字（エスケープは「\\」と続く文字を 1 回で読むので、エスケープした「!」は残らない）
-    innermost: Optional[int] = None  # この行で最後に開いた「[」の直後（その後に「]」があれば None。中に括弧のない文の始まり）
     while position < len(line):
         char = text[position]
         before, previous = previous, char
         position += 2 if char == "\\" and text[position + 1:position + 2] in tuple(ASCII_PUNCTUATION) else 1
         if char == "[":
-            stack.append(Opener(before == "!"))
-            innermost = position
+            if stack:
+                stack[-1].label = None  # 中に「[」がある文はラベルにならない（前の行から続く文も同じ）
+            stack.append(Opener(before == "!", position))
         if char != "]":
             continue
-        start, innermost = innermost, None
         if not stack:
             continue
         opener = stack.pop()
@@ -918,14 +925,16 @@ def link_destinations(line: str, openers: Optional[List[Opener]] = None,
             previous = ""
         else:
             defined = definitions or {}
-            end = reference_end(original, start, position, defined)
+            label = opener.label + original[opener.start:position - 1] if opener.label is not None else None
+            end = reference_end(original, label, position, defined)
             if end is None:
                 continue
+            # 省略形（[文][]）と短縮形（[文]）は文を、完全形はラベルを引く（reference_end が成立を確かめたので、どれも定義がある）。
+            # 1 行の中の短縮形は、呼び出し側が返した行から探すので返さない（2 回報告しない）
+            key = link_label_key(original[position + 1:end - 1] or label or "")
+            if key is not None and key in defined and (end > position or opener.label):
+                references.append(Reference(position - 1, end, defined[key]))
             if end > position:
-                # 省略形（[文][]）は文を、完全形はラベルを引く（reference_end が成立を確かめたので、どちらも定義がある）
-                key = link_label_key(original[position + 1:end - 1] or original[start or 0:position - 1])
-                if key is not None and key in defined:
-                    references.append(Reference(position - 1, end, defined[key]))
                 # ラベルが続きの行で終わるなら、続きの行のラベルの部分を空白にする（「]」で囲む「[」を閉じない）
                 cut = max(position, len(line))
                 rest = rest[:cut] + re.sub(r"[^\n]", " ", rest[cut:end]) + rest[max(cut, end):]
@@ -934,6 +943,10 @@ def link_destinations(line: str, openers: Optional[List[Opener]] = None,
         if not opener.image:
             for outer in stack:
                 outer.active = outer.active and outer.image
+    if stack and stack[-1].label is not None:
+        # 文が次の行に続く。この行の分をラベルの読みかけに足す（最後に開いた「[」だけがラベルになりうる）
+        stack[-1].label += original[stack[-1].start:len(line)] + "\n"
+        stack[-1].start = 0
     return found, stack, rest.split("\n"), closed, references
 
 
