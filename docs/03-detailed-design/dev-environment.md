@@ -783,20 +783,23 @@ fi
 waited=0
 retried=0  # ロックが消えていたときに、直ちに取り直した（1 回だけ）
 until take_lock "$tools_source/.install.lock" tools_lock; do
-  # mkdir の失敗の後にロックが外れた（別の導入が終わった）場合は、待たずに 1 回だけ取り直す。
-  # 取り直しても失敗し、ロックもない場合は、ロック以外の理由（書き込めないなど）として止める
-  if [ ! -d "$tools_source/.install.lock" ] && [ "$retried" -eq 0 ]; then
+  # ロックのディレクトリがあるときだけ待つ。mkdir の失敗の後にロックが外れた（別の導入が終わった）場合は、
+  # 待たずに 1 回だけ取り直す。取り直しても失敗し、ロックもない場合や、ディレクトリ以外のものがある場合は止める
+  if [ -d "$tools_source/.install.lock" ] && [ ! -L "$tools_source/.install.lock" ]; then
+    if [ "$waited" -ge 600 ]; then
+      echo "NG: 開発ツールの導入のロック（${tools_source}/.install.lock）を取れない。導入の実行中でなければ削除してから push し直す" >&2
+      exit 1
+    fi
+    if [ "$waited" -eq 0 ]; then echo "待機: 開発ツールの導入・照合が実行中。終わるのを待つ" >&2; fi
+    sleep 1
+    waited=$((waited + 1))
+    retried=0
+  elif [ ! -e "$tools_source/.install.lock" ] && [ ! -L "$tools_source/.install.lock" ] && [ "$retried" -eq 0 ]; then
     retried=1
-    continue
-  fi
-  if [ -d "$tools_source/.install.lock" ]; then retried=0; fi
-  if [ ! -d "$tools_source/.install.lock" ] || [ "$waited" -ge 600 ]; then
+  else
     echo "NG: 開発ツールの導入のロック（${tools_source}/.install.lock）を取れない。導入の実行中でなければ削除してから push し直す" >&2
     exit 1
   fi
-  if [ "$waited" -eq 0 ]; then echo "待機: 開発ツールの導入・照合が実行中。終わるのを待つ" >&2; fi
-  sleep 1
-  waited=$((waited + 1))
 done
 # 写した bin のリンクが写しの中を指すのは、リンクが相対パスの場合だけ。絶対パスのリンクは写しても元の導入を指し、手順 0 の
 # 照合が写しの導入先と合わずに失敗する（検査は弱まらないが原因が分からない）。写す前に、理由を示して止める（リンクは書き換えない）
